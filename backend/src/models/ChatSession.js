@@ -4,9 +4,14 @@
 const mongoose = require("mongoose");
 
 const messageSchema = new mongoose.Schema({
-  role: { type: String, enum: ["user", "assistant"], required: true },
+  role: { type: String, enum: ["user", "assistant", "system"], required: true },
   content: { type: String, required: true },
   timestamp: { type: Date, default: Date.now },
+  // ✅ NEW: Feedback loop for AI responses
+  feedback: {
+    type: { type: String, enum: ["up", "down"], default: null },
+    comment: { type: String, default: "" },
+  },
 });
 
 const chatSessionSchema = new mongoose.Schema(
@@ -17,17 +22,14 @@ const chatSessionSchema = new mongoose.Schema(
       required: true,
     },
     messages: [messageSchema],
-    // Cap at 50 messages per session — older messages are trimmed automatically
     isActive: { type: Boolean, default: true },
     lastActivity: { type: Date, default: Date.now },
   },
   { timestamps: true },
 );
 
-// Auto-update lastActivity when messages are added
 chatSessionSchema.pre("save", function (next) {
   this.lastActivity = new Date();
-  // Keep only the last 50 messages to control context window size
   if (this.messages.length > 50) {
     this.messages = this.messages.slice(-50);
   }
