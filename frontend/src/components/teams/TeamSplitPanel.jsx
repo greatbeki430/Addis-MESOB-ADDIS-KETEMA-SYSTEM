@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import api from "../../services/api";
 import { btn, C, inp, radius } from "../../styles/theme";
+import ConfirmModal from "../common/ConfirmModal";
 
 const L = {
   en: {
@@ -16,6 +17,10 @@ const L = {
     uneven: "Groups must be equal or differ by one.",
     pending: "This team has pending reports. Split anyway?",
     confirm: "Merge the two sub-teams?",
+    confirmSplitTitle: "Pending reports",
+    confirmSplitBtn: "Split anyway",
+    confirmMergeTitle: "Merge sub-teams",
+    confirmMergeBtn: "Merge back",
   },
   am: {
     title: "የሚከፈሉ ቡድኖች",
@@ -27,6 +32,10 @@ const L = {
     uneven: "ቡድኖቹ እኩል ወይም በአንድ ብቻ መለያየት አለባቸው።",
     pending: "ይህ ቡድን ያልተጠናቀቁ ሪፖርቶች አሉት። ይከፈል?",
     confirm: "ሁለቱ ንዑስ ቡድኖች ይዋሃዱ?",
+    confirmSplitTitle: "ያልተጠናቀቁ ሪፖርቶች",
+    confirmSplitBtn: "አሁንም ክፈል",
+    confirmMergeTitle: "ንዑስ ቡድኖችን አዋህድ",
+    confirmMergeBtn: "መልሰህ አዋህድ",
   },
   om: {
     title: "Gareewwan qoodaman",
@@ -38,6 +47,10 @@ const L = {
     uneven: "Gareewwan wal qixa ykn tokkoon qofa garaagarummaa qabaachuu qabu.",
     pending: "Gareen kun gabaasa hin xumuramne qaba. Haa qoodamuu?",
     confirm: "Gareewwan xiqqoo lamaan walitti haa makamanii?",
+    confirmSplitTitle: "Gabaasawwan hin xumuramne",
+    confirmSplitBtn: "Haa qoodamu",
+    confirmMergeTitle: "Gareewwan xiqqoo walitti maki",
+    confirmMergeBtn: "Walitti deebisi",
   },
 };
 
@@ -55,6 +68,8 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // { type: "pending" | "merge", message, run } or null
+  const [confirm, setConfirm] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -82,6 +97,7 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
       setError(e.response?.data?.message || e.message);
     } finally {
       setBusy(false);
+      setConfirm(null);
     }
   };
 
@@ -116,8 +132,16 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
         await api.post(url, { groups });
       } catch (e) {
         if (e.response?.data?.code !== "PENDING_REPORTS") throw e;
-        if (!window.confirm(t.pending)) return;
-        await api.post(url, { groups, force: true });
+        // In-app confirm instead of window.confirm. On OK, retry with
+        // force: true inside the same run() so busy/loading and the
+        // refresh-on-success behave identically.
+        setConfirm({
+          type: "pending",
+          message: t.pending,
+          run: async () => {
+            await api.post(url, { groups, force: true });
+          },
+        });
       }
     });
 
@@ -165,8 +189,11 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
             disabled={busy}
             onClick={() => {
               if (!team.isSplit) return open(team);
-              if (window.confirm(t.confirm))
-                run(() => api.delete(`/teams/${team._id}/split`));
+              setConfirm({
+                type: "merge",
+                message: t.confirm,
+                run: () => api.delete(`/teams/${team._id}/split`),
+              });
             }}
           >
             {team.isSplit ? t.merge : t.split}
@@ -258,6 +285,24 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirm)}
+        onClose={() => setConfirm(null)}
+        onConfirm={() => {
+          if (!confirm?.run) return setConfirm(null);
+          run(confirm.run);
+        }}
+        title={
+          confirm?.type === "merge" ? t.confirmMergeTitle : t.confirmSplitTitle
+        }
+        message={confirm?.message || ""}
+        confirmText={
+          confirm?.type === "merge" ? t.confirmMergeBtn : t.confirmSplitBtn
+        }
+        cancelText={t.cancel}
+        loading={busy}
+      />
     </section>
   );
 }
