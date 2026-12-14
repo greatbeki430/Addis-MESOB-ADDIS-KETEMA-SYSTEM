@@ -20,39 +20,34 @@ const createTeam = async (req, res) => {
   try {
     const { name, department, leader, members = [] } = req.body;
 
-    // ✅ Use the provided leader ID, fallback to creator if not provided
-    const leaderId = leader || req.user._id;
+    // The creator is NOT added. A team may start without a leader.
+    const leaderId = leader || undefined;
 
-    // ✅ Verify the leader exists
-    const leaderUser = await User.findById(leaderId);
-    if (!leaderUser) {
-      return res.status(404).json({ message: "Leader not found" });
+    if (leaderId) {
+      const leaderUser = await User.findById(leaderId);
+      if (!leaderUser) {
+        return res.status(404).json({ message: "Leader not found" });
+      }
+      const existing = await Team.findOne({ leader: leaderId });
+      if (existing) {
+        return res.status(400).json({
+          message: `User "${leaderUser.name}" is already a leader of team "${existing.name}". A user can only lead one team.`,
+        });
+      }
     }
 
-    // ✅ Check if the selected leader is already leading another team
-    const existingLeaderTeam = await Team.findOne({ leader: leaderId });
-    if (existingLeaderTeam) {
-      return res.status(400).json({
-        message: `User "${leaderUser.name}" is already a leader of team "${existingLeaderTeam.name}". A user can only lead one team.`,
-      });
-    }
+    const memberIds = [
+      ...new Set([leaderId, ...members].filter(Boolean).map(String)),
+    ];
 
-    // ✅ Create team WITH createdBy
     const team = await Team.create({
       name,
       leader: leaderId,
       department: department || "",
-      members: [leaderId, ...members],
+      members: memberIds,
       createdBy: req.user._id,
     });
 
-    // ✅ Update the leader's team field
-    await User.findByIdAndUpdate(leaderId, { team: team._id });
-
-    // ✅ Update any members' team field (excluding leader since already updated)
-    const memberIds = members.filter(
-      (id) => id.toString() !== leaderId.toString(),
-    );
     if (memberIds.length > 0) {
       await User.updateMany({ _id: { $in: memberIds } }, { team: team._id });
     }
@@ -168,7 +163,10 @@ const updateTeam = async (req, res) => {
       await User.findByIdAndUpdate(leader, { team: team._id });
 
       // ✅ Only push old leader back if there was one
-      if (oldLeaderId && !team.members.includes(oldLeaderId)) {
+      const oldLeader =
+        oldLeaderId && (await User.findById(oldLeaderId).select("role"));
+      const wasAdmin = ["admin", "superadmin"].includes(oldLeader?.role);
+      if (oldLeaderId && !wasAdmin && !team.members.includes(oldLeaderId)) {
         team.members.push(oldLeaderId);
         await User.findByIdAndUpdate(oldLeaderId, { team: team._id });
       }
