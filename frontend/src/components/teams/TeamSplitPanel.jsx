@@ -21,6 +21,8 @@ const L = {
     confirmSplitBtn: "Split anyway",
     confirmMergeTitle: "Merge sub-teams",
     confirmMergeBtn: "Merge back",
+    splitSuccess: "Team split successfully",
+    mergeSuccess: "Sub-teams merged successfully",
   },
   am: {
     title: "የሚከፈሉ ቡድኖች",
@@ -36,6 +38,8 @@ const L = {
     confirmSplitBtn: "አሁንም ክፈል",
     confirmMergeTitle: "ንዑስ ቡድኖችን አዋህድ",
     confirmMergeBtn: "መልሰህ አዋህድ",
+    splitSuccess: "ቡድኑ በተሳካ ሁኔታ ተከፍሏል",
+    mergeSuccess: "ንዑስ ቡድኖቹ በተሳካ ሁኔታ ተዋህደዋል",
   },
   om: {
     title: "Gareewwan qoodaman",
@@ -51,6 +55,8 @@ const L = {
     confirmSplitBtn: "Haa qoodamu",
     confirmMergeTitle: "Gareewwan xiqqoo walitti maki",
     confirmMergeBtn: "Walitti deebisi",
+    splitSuccess: "Gareen milsoonni qoodameera",
+    mergeSuccess: "Gareewwan xiqqoon milsoonni walitti makaman",
   },
 };
 
@@ -67,8 +73,9 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
   const [teams, setTeams] = useState([]);
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  // { type: "pending" | "merge", message, run } or null
+  // { type: "pending" | "merge", message, onConfirm }
   const [confirm, setConfirm] = useState(null);
 
   const load = useCallback(async () => {
@@ -85,19 +92,21 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
     load();
   }, [load]);
 
-  const run = async (request) => {
+  // Low-level executor: busy + error handling, no confirm clearing.
+  const exec = async (fn) => {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
-      await request();
-      setDraft(null);
+      await fn();
       await load();
       onChanged?.();
+      return true;
     } catch (e) {
       setError(e.response?.data?.message || e.message);
+      return false;
     } finally {
       setBusy(false);
-      setConfirm(null);
     }
   };
 
@@ -105,6 +114,7 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
   const open = (team) => {
     const people = roster(team);
     setError("");
+    setNotice("");
     setDraft({
       team,
       people,
@@ -120,30 +130,59 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
       ? draft.leaders[i]
       : inGroup(i)[0]?._id;
 
-  const submit = () =>
-    run(async () => {
-      const groups = [0, 1].map((i) => ({
-        name: draft.names[i],
-        leader: leaderOf(i),
-        members: inGroup(i).map((p) => p._id),
-      }));
-      const url = `/teams/${draft.team._id}/split`;
-      try {
-        await api.post(url, { groups });
-      } catch (e) {
-        if (e.response?.data?.code !== "PENDING_REPORTS") throw e;
-        // In-app confirm instead of window.confirm. On OK, retry with
-        // force: true inside the same run() so busy/loading and the
-        // refresh-on-success behave identically.
+  const submit = async () => {
+    const groups = [0, 1].map((i) => ({
+      name: draft.names[i],
+      leader: leaderOf(i),
+      members: inGroup(i).map((p) => p._id),
+    }));
+    const url = `/teams/${draft.team._id}/split`;
+
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(url, { groups });
+      setDraft(null);
+      await load();
+      onChanged?.();
+      setNotice(t.splitSuccess);
+    } catch (e) {
+      if (e.response?.data?.code === "PENDING_REPORTS") {
+        // Open in-app confirm; do NOT close it in a finally block.
         setConfirm({
           type: "pending",
           message: t.pending,
-          run: async () => {
-            await api.post(url, { groups, force: true });
+          onConfirm: async () => {
+            const ok = await exec(() => api.post(url, { groups, force: true }));
+            if (ok) {
+              setDraft(null);
+              setNotice(t.splitSuccess);
+            }
           },
         });
+      } else {
+        setError(e.response?.data?.message || e.message);
       }
-    });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirm = async () => {
+    const pendingConfirm = confirm;
+    if (!pendingConfirm?.onConfirm) {
+      setConfirm(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      await pendingConfirm.onConfirm();
+    } finally {
+      setBusy(false);
+      setConfirm(null);
+    }
+  };
 
   const large = teams.filter(
     (x) => !x.isSplit && !x.parentTeam && roster(x).length >= 8,
@@ -176,6 +215,7 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
         {t.title}
       </h3>
       {error && <p style={{ color: "#B91C1C", fontSize: 12 }}>{error}</p>}
+      {notice && <p style={{ color: "#15803D", fontSize: 12 }}>{notice}</p>}
 
       {[...large, ...split].map((team) => (
         <div key={team._id} style={row}>
@@ -192,7 +232,12 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
               setConfirm({
                 type: "merge",
                 message: t.confirm,
-                run: () => api.delete(`/teams/${team._id}/split`),
+                onConfirm: async () => {
+                  const ok = await exec(() =>
+                    api.delete(`/teams/${team._id}/split`),
+                  );
+                  if (ok) setNotice(t.mergeSuccess);
+                },
               });
             }}
           >
@@ -288,11 +333,10 @@ export default function TeamSplitPanel({ lang = "en", onChanged }) {
 
       <ConfirmModal
         isOpen={Boolean(confirm)}
-        onClose={() => setConfirm(null)}
-        onConfirm={() => {
-          if (!confirm?.run) return setConfirm(null);
-          run(confirm.run);
+        onClose={() => {
+          if (!busy) setConfirm(null);
         }}
+        onConfirm={handleConfirm}
         title={
           confirm?.type === "merge" ? t.confirmMergeTitle : t.confirmSplitTitle
         }
