@@ -1,6 +1,8 @@
 // backend/src/models/Team.js
 const mongoose = require("mongoose");
 
+const userRef = { type: mongoose.Schema.Types.ObjectId, ref: "User" };
+
 const teamSchema = new mongoose.Schema(
   {
     name: {
@@ -8,26 +10,25 @@ const teamSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-    leader: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
-    },
-    members: [
-      {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "User",
-      },
-    ],
+    leader: userRef,
+    members: [userRef],
     department: {
       type: String,
       default: "",
       trim: true,
     },
-    // ✅ ADD THIS - createdBy field to track who created the team
-    createdBy: {
+    // ✅ createdBy field to track who created the team
+    createdBy: userRef,
+
+    // ─── Split teams ──────────────────────────────
+    parentTeam: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
+      ref: "Team",
+      default: null,
     },
+    isSplit: { type: Boolean, default: false }, // true on the general team
+    originalLeader: userRef, // restored on merge
+    promotedUsers: [userRef], // role restored on merge
   },
   { timestamps: true },
 );
