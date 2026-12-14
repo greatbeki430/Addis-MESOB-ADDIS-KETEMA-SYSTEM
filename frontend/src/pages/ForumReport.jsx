@@ -60,6 +60,7 @@ import SignatureModal from "../components/forum-report/SignatureModal";
 import { useTimerBeep } from "../hooks/useTimerBeep";
 import { useFormDraft } from "../hooks/useFormDraft";
 import TeamSplitPanel from "../components/teams/TeamSplitPanel";
+import ConfirmModal from "../components/common/ConfirmModal";
 
 // ─── Synced Roster + Auto-translate + Completeness helpers ──
 import {
@@ -1669,6 +1670,7 @@ export default function ForumReport({
     signatures: [""],
   });
   const [submitted, setSubmitted] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [saving, setSaving] = useState(false);
   const [focusedField, setFocusedField] = useState(null);
   const [formProgress, setFormProgress] = useState(0);
@@ -4480,14 +4482,8 @@ ${"=".repeat(50)}
                   form.explanation.trim() ||
                   form.gaps.some((g) => g && g.trim()) ||
                   form.agreements.some((a) => a && a.trim());
-                if (
-                  hasContent &&
-                  !window.confirm(
-                    editingId
-                      ? "Discard changes to this report and start fresh?"
-                      : "Clear the form and start a new report?",
-                  )
-                ) {
+                if (hasContent) {
+                  setConfirmReset(true);
                   return;
                 }
                 resetForm();
@@ -4592,6 +4588,7 @@ ${"=".repeat(50)}
         <ForumReportHistory
           teamId={selectedTeam?.id}
           onOpenReport={handleLoadReport}
+          lang={currentLang}
           onCountChange={setHistoryCount}
           refreshKey={historyRefreshKey}
         />
@@ -4609,6 +4606,32 @@ ${"=".repeat(50)}
         }}
         isAdmin={isAdmin}
         t={tf}
+      />
+
+      <ConfirmModal
+        isOpen={confirmReset}
+        onClose={() => setConfirmReset(false)}
+        onConfirm={() => {
+          setConfirmReset(false);
+          resetForm();
+          showToast(editingId ? "Changes discarded." : "Form cleared.", "info");
+        }}
+        title={tc("reset", "Reset")}
+        message={
+          {
+            en: editingId
+              ? "Discard changes to this report and start fresh?"
+              : "Clear the form and start a new report?",
+            am: editingId
+              ? "በዚህ ሪፖርት ላይ የተደረጉ ለውጦች ተትተው እንደ አዲስ ይጀመር?"
+              : "ቅጹ ጸድቶ አዲስ ሪፖርት ይጀመር?",
+            om: editingId
+              ? "Jijjiirama gabaasa kanaa dhiistee haaraa jalqabdaa?"
+              : "Unkaa qulqulleessitee gabaasa haaraa jalqabdaa?",
+          }[currentLang]
+        }
+        confirmText={tc("reset", "Reset")}
+        cancelText={tc("cancel", "Cancel")}
       />
 
       {/* Signature Modal (works in both modes) */}

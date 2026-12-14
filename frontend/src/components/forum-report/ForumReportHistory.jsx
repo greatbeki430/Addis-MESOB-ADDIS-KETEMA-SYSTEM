@@ -21,6 +21,7 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { meetingAPI } from "../../services/api";
 import { useAuth } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
+import ConfirmModal from "../common/ConfirmModal";
 import {
   isAdminOrAbove,
   isLeaderOrAbove,
@@ -66,6 +67,27 @@ const T = {
   serif: "'Noto Serif Ethiopic', Georgia, serif",
   sans: "'Noto Sans Ethiopic', -apple-system, sans-serif",
   mono: "'JetBrains Mono', 'Cascadia Code', 'Courier New', monospace",
+};
+
+const DELETE_TEXT = {
+  en: {
+    title: "Delete report",
+    message: "Delete this saved report? This cannot be undone.",
+    confirm: "Delete",
+    cancel: "Cancel",
+  },
+  am: {
+    title: "ሪፖርት ሰርዝ",
+    message: "ይህ የተቀመጠ ሪፖርት ይሰረዝ? ይህን መመለስ አይቻልም።",
+    confirm: "ሰርዝ",
+    cancel: "ተው",
+  },
+  om: {
+    title: "Gabaasa haqi",
+    message: "Gabaasni olkaa'ame kun haa haqamuu? Deebisuun hin danda'amu.",
+    confirm: "Haqi",
+    cancel: "Dhiisi",
+  },
 };
 
 // ── Helpers ────────────────────────────────────────────────
@@ -289,7 +311,10 @@ export default function ForumReportHistory({
   onOpenReport,
   onCountChange,
   refreshKey = 0,
+  lang = "en",
 }) {
+  const dt = DELETE_TEXT[lang] || DELETE_TEXT.en;
+  const [pendingDelete, setPendingDelete] = useState(null);
   const { user } = useAuth();
   const { showToast } = useToast();
 
@@ -352,11 +377,6 @@ export default function ForumReportHistory({
 
   const handleDelete = useCallback(
     async (report) => {
-      const confirmed = window.confirm(
-        "Delete this saved report? This cannot be undone.",
-      );
-      if (!confirmed) return;
-
       try {
         setDeletingId(report._id);
         await meetingAPI.delete(report._id);
@@ -375,6 +395,7 @@ export default function ForumReportHistory({
         );
       } finally {
         setDeletingId(null);
+        setPendingDelete(null);
       }
     },
     [onCountChange, showToast],
@@ -536,12 +557,25 @@ export default function ForumReportHistory({
               canOpen={canOpen(report)}
               canDelete={canDelete(report)}
               onOpen={onOpenReport}
-              onDelete={handleDelete}
+              onDelete={setPendingDelete}
               deleting={deletingId === report._id}
             />
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDelete)}
+        onClose={() => {
+          if (!deletingId) setPendingDelete(null);
+        }}
+        onConfirm={() => handleDelete(pendingDelete)}
+        title={dt.title}
+        message={dt.message}
+        confirmText={dt.confirm}
+        cancelText={dt.cancel}
+        loading={Boolean(deletingId)}
+      />
 
       <style>{historyStyles}</style>
     </div>
