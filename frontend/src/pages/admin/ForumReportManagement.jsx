@@ -735,15 +735,9 @@ const ForumReportManagement = () => {
   const [tab, setTab] = useState("data");
   const [pendingCount, setPendingCount] = useState(0);
 
-  // If somehow a non-admin lands here and tries to switch to the
-  // extensions tab (via the URL or a stale state), force them back to
-  // data. Cheap belt-and-braces — the Extensions tab button won't be
-  // rendered for non-admins, so this is a defensive fallback only.
-  useEffect(() => {
-    if (!isAdmin && tab === "extensions") {
-      setTab("data");
-    }
-  }, [isAdmin, tab]);
+  // Non-admins never see the Extensions tab, even with stale tab state.
+  // Derived during render, so no effect is needed.
+  const activeTab = !isAdmin && tab === "extensions" ? "data" : tab;
 
   // Fetch the pending-extension count once on mount so the badge is
   // visible before the admin opens the tab. Fails silently if not an
@@ -805,7 +799,7 @@ const ForumReportManagement = () => {
         }}
       >
         {tabs.map(({ key, label, icon, badge }) => {
-          const active = tab === key;
+          const active = activeTab === key;
           return (
             <button
               key={key}
@@ -851,9 +845,9 @@ const ForumReportManagement = () => {
         })}
       </div>
 
-      {tab === "data" ? (
+      {activeTab === "data" ? (
         <AdminDataManagement dataType="forum-reports" />
-      ) : tab === "rankings" ? (
+      ) : activeTab === "rankings" ? (
         <Leaderboard />
       ) : (
         isAdmin && (

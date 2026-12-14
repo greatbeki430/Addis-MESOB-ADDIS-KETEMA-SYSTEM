@@ -105,7 +105,7 @@ const clip = (s, max) =>
     : s.slice(0, Math.max(0, max - 3)).trimEnd() + "...";
 
 // ─── MIXED-SCRIPT / HEADER-CELL INFRASTRUCTURE ──────────────
-const HEADER_FONT_SIZE = 8.5;
+
 
 function pickFontFor(doc, raw) {
   const text = String(
@@ -116,28 +116,6 @@ function pickFontFor(doc, raw) {
     return doc.__hasEthiopicFont ? FONT_NAMES.ethiopic : "helvetica";
   }
   return doc.__hasLatinFont ? FONT_NAMES.latin : "helvetica";
-}
-
-function measureHeaderWidth(doc, label, fontName) {
-  const text = String(label ?? "");
-  try {
-    doc.setFont(fontName, "bold");
-    doc.setFontSize(HEADER_FONT_SIZE);
-    const w = doc.getTextWidth(text);
-    if (Number.isFinite(w) && w > 0) return w;
-  } catch {
-    // fall through to estimate
-  }
-  const isAm = isAmharic(text);
-  const perGlyph = isAm ? 4.2 : 2.2;
-  return text.length * perGlyph;
-}
-
-// (kept for other callers; no longer used by the forum report)
-function computeNoWrapColumnWidth(doc, label, fontName, minMm = 12) {
-  const textMm = measureHeaderWidth(doc, label, fontName);
-  const paddingMm = 3;
-  return Math.max(minMm, Math.ceil(textMm + paddingMm));
 }
 
 function applySharedHeaderFont(doc, data) {
@@ -786,6 +764,7 @@ export const exportForumReportToPDF = (
     const reportLang = ["am", "en", "om"].includes(options?.language)
       ? options.language
       : "am";
+    void lang; // kept for callers; the PDF language is options.language
     const L = getForumLabels(reportLang, t);
     const includeAI = options?.includeAI !== false;
     const margin = 15;
@@ -981,7 +960,9 @@ export const exportForumReportToPDF = (
                 naturalW = props.width;
                 naturalH = props.height;
               }
-            } catch {}
+            } catch {
+              // keep the default image size
+            }
 
             const scale = Math.min(boxW / naturalW, boxH / naturalH);
             const drawW = naturalW * scale;
@@ -1071,6 +1052,7 @@ export const exportForumReportToPDF = (
     // Only characters that are illegal in file names are removed, so
     // Amharic / Afaan Oromo team names are kept as they are.
     const cleanTeam = String(teamName || "")
+      // eslint-disable-next-line no-control-regex -- strips illegal filename characters
       .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
       .trim()
       .replace(/\s+/g, "_");
