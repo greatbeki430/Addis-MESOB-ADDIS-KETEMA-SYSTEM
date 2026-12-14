@@ -3323,7 +3323,10 @@ ${"=".repeat(50)}
           {isAdmin && (
             <TeamSplitPanel
               lang={currentLang}
-              onChanged={() => setTeamsVersion((v) => v + 1)}
+              onChanged={() => {
+                setTeamsVersion((v) => v + 1);
+                window.dispatchEvent(new Event("teams:changed"));
+              }}
             />
           )}
           <TeamSelector

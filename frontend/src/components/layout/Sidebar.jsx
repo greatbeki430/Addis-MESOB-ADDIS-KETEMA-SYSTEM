@@ -286,7 +286,8 @@ export default function Sidebar({
         ? await teamAPI.getAll()
         : await teamAPI.getMine();
       if (response.data && Array.isArray(response.data)) {
-        const formattedTeams = response.data.map((team) => ({
+        const openTeams = response.data.filter((team) => !team.isSplit);
+        const formattedTeams = openTeams.map((team) => ({
           id: team._id,
           name: team.name,
           description: team.department || "",
@@ -313,6 +314,11 @@ export default function Sidebar({
 
   useEffect(() => {
     loadTeams();
+  }, [loadTeams]);
+
+  useEffect(() => {
+    window.addEventListener("teams:changed", loadTeams);
+    return () => window.removeEventListener("teams:changed", loadTeams);
   }, [loadTeams]);
 
   const handleTeamClick = (team) => {
@@ -751,16 +757,15 @@ export default function Sidebar({
                     >
                       <FiUsers size={10} style={{ flexShrink: 0 }} />
                       <span
+                        title={team.name}
                         style={{
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          maxWidth: isMobile ? 100 : 140,
+                          flex: 1,
+                          minWidth: 0,
+                          whiteSpace: "normal",
+                          overflowWrap: "anywhere",
                         }}
                       >
-                        {team.name.length > 14
-                          ? team.name.substring(0, 12) + "…"
-                          : team.name}
+                        {team.name}
                       </span>
                       {isLeader && (
                           <span
