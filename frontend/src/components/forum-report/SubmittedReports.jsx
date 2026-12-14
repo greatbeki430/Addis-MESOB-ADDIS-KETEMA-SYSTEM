@@ -137,8 +137,13 @@ export default function SubmittedReports({ tf, t, lang, onContinue }) {
   }, [isAdmin, showToast, tf]);
 
   // Reload only when the role changes — not whenever `tf` changes identity.
+  // Schedule the async load after the effect so it does not set state synchronously.
   useEffect(() => {
-    load();
+    const timeoutId = setTimeout(() => {
+      void load();
+    }, 0);
+
+    return () => clearTimeout(timeoutId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin]);
 

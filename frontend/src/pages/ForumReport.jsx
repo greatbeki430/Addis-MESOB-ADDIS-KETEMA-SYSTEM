@@ -58,6 +58,8 @@ import AutoSaveIndicator from "../components/forum-report/AutoSaveIndicator";
 import { forumReportService } from "../services/forumReportService";
 import SignatureModal from "../components/forum-report/SignatureModal";
 import { useTimerBeep } from "../hooks/useTimerBeep";
+import { useFormDraft } from "../hooks/useFormDraft";
+import TeamSplitPanel from "../components/teams/TeamSplitPanel";
 
 // ─── Synced Roster + Auto-translate + Completeness helpers ──
 import {
@@ -126,6 +128,20 @@ const hasReportContent = (f) =>
   [f.topics, f.prevResults, f.gaps, f.agreements].some(
     (a) => Array.isArray(a) && a.some((x) => x && x.trim()),
   ) || !!(f.explanation && f.explanation.trim());
+
+const blankForm = () => ({
+  date: new Date().toISOString().split("T")[0],
+  timeStart: "",
+  timeEnd: "",
+  present: [""],
+  absent: [{ name: "", reason: "" }],
+  prevResults: [""],
+  topics: [""],
+  explanation: "",
+  gaps: [""],
+  agreements: [""],
+  signatures: [""],
+});
 
 // English fallbacks for the "what is still missing" labels
 // (translated via the miss_<key> entries in the translations file).
@@ -1662,6 +1678,7 @@ export default function ForumReport({
 
   const [teams, setTeams] = useState([]);
   const [loadingTeams, setLoadingTeams] = useState(false);
+  const [teamsVersion, setTeamsVersion] = useState(0);
   const [activeForumTab, setActiveForumTab] = useState("form");
 
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
@@ -1715,6 +1732,10 @@ export default function ForumReport({
   // Set when a pending report is continued from the first page, so the
   // team-change effect does not wipe the roster / signatures just restored.
   const skipRosterResetRef = useRef(false);
+  const incomingReportRef = useRef(null); // server report being continued
+  const saveQueueRef = useRef(Promise.resolve()); // one autosave at a time
+  const sessionRef = useRef(0); // changes on reset or team switch
+  const autoSaveRef = useRef(null);
 
   // ─── Derived: attendance, signers, signatures, completeness ──
   // (declared early so the autosave / finalize callbacks below can use them)
@@ -1910,30 +1931,45 @@ export default function ForumReport({
   // Auto-save only ever produces a PENDING report on the server. It sends
   // the report id so repeated saves update ONE report instead of creating a
   // new draft every time, plus the structured attendance / signatures.
-  const handleAutoSave = useCallback(async () => {
-    if (isReportLocked) return null;
-    try {
-      const reportData = {
-        ...buildReportPayload(),
-        meetingId:
-          editingIdRef.current || savedProgressIdRef.current || undefined,
-        isAutoSave: true,
-        status: "in_progress",
-      };
-
-      const response = await forumReportService.autoSave(reportData);
-      setLastAutoSaveTime(new Date());
-      const id = response?.meeting?._id || response?._id || null;
-      if (id) {
-        savedProgressIdRef.current = id;
-        setSavedProgressId(id);
-      }
-      return response;
-    } catch (error) {
-      console.error("Auto-save failed:", error);
-      showToast(tf("autoSaveError") || "Auto-save failed", "error");
-      throw error;
-    }
+  const handleAutoSave = useCallback(() => {
+    if (isReportLocked) return Promise.resolve(null);
+    const payload = buildReportPayload();
+    const session = sessionRef.current;
+    const run = saveQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        if (session !== sessionRef.current) return null;
+        try {
+          const response = await forumReportService.autoSave({
+            ...payload,
+            // read here so a queued save reuses the first save's id
+            meetingId:
+              editingIdRef.current || savedProgressIdRef.current || undefined,
+            isAutoSave: true,
+            status: "in_progress",
+          });
+          if (session !== sessionRef.current) return response;
+          setLastAutoSaveTime(new Date());
+          const id = response?.meeting?._id || response?._id || null;
+          if (id) {
+            savedProgressIdRef.current = id;
+            setSavedProgressId(id);
+          }
+          return response;
+        } catch (error) {
+          console.error("Auto-save failed:", error);
+          if (error.response?.status === 404) {
+            savedProgressIdRef.current = null;
+            editingIdRef.current = null;
+            setSavedProgressId(null);
+            setEditingId(null);
+          }
+          showToast(tf("autoSaveError", "Auto-save failed"), "error");
+          throw error;
+        }
+      });
+    saveQueueRef.current = run;
+    return run;
   }, [buildReportPayload, tf, showToast, isReportLocked]);
 
   // ─── Finalize on timer expiry ────────────────────────────────
@@ -2088,6 +2124,9 @@ export default function ForumReport({
   // ─── 60s-inactivity auto-save + flush on pagehide ──────────
   const autoSaveTimerRef = useRef(null);
   useEffect(() => {
+    autoSaveRef.current = handleAutoSave;
+  }, [handleAutoSave]);
+  useEffect(() => {
     if (isReportLocked || submitted) return;
     // Only schedule if there's something worth saving.
     const hasContent =
@@ -2099,10 +2138,10 @@ export default function ForumReport({
 
     clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
-      handleAutoSave().catch(() => {});
-    }, 60_000);
+      autoSaveRef.current?.().catch(() => {});
+    }, 3_000);
     return () => clearTimeout(autoSaveTimerRef.current);
-  }, [form, roster, attendanceMode, isReportLocked, submitted, handleAutoSave]);
+  }, [form, roster, attendanceMode, signatureMap, isReportLocked, submitted]);
 
   useEffect(() => {
     const flush = () => {
@@ -2168,7 +2207,8 @@ export default function ForumReport({
             ? await teamAPI.getAll()
             : await teamAPI.getMine();
           if (response.data && Array.isArray(response.data)) {
-            const formattedTeams = response.data.map((team) => ({
+            const openTeams = response.data.filter((team) => !team.isSplit);
+            const formattedTeams = openTeams.map((team) => ({
               id: team._id,
               name: team.name,
               description: team.department || "",
@@ -2187,7 +2227,7 @@ export default function ForumReport({
       };
       loadTeams();
     }
-  }, [selectedTeam, tf, isAdmin, user]);
+  }, [selectedTeam, tf, isAdmin, user, teamsVersion]);
 
   // ─── Form progress ──────────────────────────────────────────
   useEffect(() => {
@@ -2314,6 +2354,70 @@ export default function ForumReport({
     setSignatureMap({});
     loadRoster();
   }, [teamId, loadRoster]);
+
+  // ─── Local draft (saved while typing) ──────────────────────
+  const userId = user?._id || user?.id;
+  const draftKey =
+    teamId && userId ? `forum_report_draft_${teamId}:${userId}` : null;
+
+  const draftData = useMemo(
+    () => ({
+      form,
+      roster,
+      signatureMap,
+      attendanceMode,
+      aiGeneratedContent,
+      loadedStatus,
+      reportId: editingId || savedProgressId,
+    }),
+    [
+      form,
+      roster,
+      signatureMap,
+      attendanceMode,
+      aiGeneratedContent,
+      loadedStatus,
+      editingId,
+      savedProgressId,
+    ],
+  );
+
+  const hasDraftContent =
+    hasReportContent(form) ||
+    !!form.timeStart ||
+    form.present.some((p) => p?.trim()) ||
+    form.absent.some((a) => a?.name?.trim() || a?.reason?.trim()) ||
+    form.signatures.some(Boolean) ||
+    Object.keys(signatureMap).length > 0 ||
+    roster.some((r) => r.status === "absent" || r.source === "manual");
+
+  const applyDraftState = (d) => {
+    const id = d?.reportId || null;
+    sessionRef.current += 1;
+    editingIdRef.current = id;
+    savedProgressIdRef.current = id;
+    setEditingId(id);
+    setSavedProgressId(id);
+    setForm(d?.form || blankForm());
+    setSignatureMap(d?.signatureMap || {});
+    setAttendanceMode(d?.attendanceMode || "sync");
+    setAiGeneratedContent(d?.aiGeneratedContent || null);
+    setLoadedStatus(d?.loadedStatus || null);
+    setIsReportLocked(false);
+    setExtensionRequested(false);
+    setOriginals({});
+    if (d) setRoster(d.roster || []);
+  };
+
+  const { draftSavedAt, clearDraft } = useFormDraft({
+    storageKey: draftKey,
+    data: draftData,
+    hasContent: hasDraftContent,
+    enabled: !isReportLocked && !submitted,
+    onRestore: applyDraftState,
+    onEmpty: () => applyDraftState(null),
+    incomingRef: incomingReportRef,
+  });
 
   // ─── Auto-translate engine ─────────────────────────────────
   const getTargetValue = useCallback((id) => {
@@ -2655,6 +2759,10 @@ export default function ForumReport({
       return;
     }
     if (tid !== String(teamId || "")) skipRosterResetRef.current = true;
+    incomingReportRef.current = {
+      id: report._id,
+      updatedAt: Date.parse(report.updatedAt) || 0,
+    };
     setSelectedTeam?.({
       id: tid,
       name: report.teamName || "",
@@ -2666,6 +2774,9 @@ export default function ForumReport({
 
   // ─── Reset form ─────────────────────────────────────────────
   const resetForm = useCallback(() => {
+    sessionRef.current += 1;
+    editingIdRef.current = null;
+    clearDraft();
     setForm({
       date: new Date().toISOString().split("T")[0],
       timeStart: "",
@@ -2706,7 +2817,7 @@ export default function ForumReport({
       /* private mode */
     }
     resetTimer();
-  }, [STORAGE_KEY, resetTimer]);
+  }, [STORAGE_KEY, resetTimer, clearDraft]);
 
   // ─── AI apply / generate ───────────────────────────────────
   const handleApplySuggestion = (text) => {
@@ -2916,7 +3027,8 @@ ${"=".repeat(50)}
 
       // Branch: updating an existing report (opened from History/Pending, or
       // already autosaved) vs. creating a new one.
-      const targetId = editingId || savedProgressId;
+      await saveQueueRef.current.catch(() => {});
+      const targetId = editingIdRef.current || savedProgressIdRef.current;
       let res;
       if (targetId) {
         res = await meetingAPI.update(targetId, reportData);
@@ -2951,6 +3063,7 @@ ${"=".repeat(50)}
         "success",
       );
       if (onReportSaved) onReportSaved(selectedTeam?.id, form);
+      clearDraft();
       setSubmitted(true);
     } catch (error) {
       console.error("Failed to save report:", error);
@@ -3207,6 +3320,12 @@ ${"=".repeat(50)}
             borderTop: `4px solid ${C.primary}`,
           }}
         >
+          {isAdmin && (
+            <TeamSplitPanel
+              lang={currentLang}
+              onChanged={() => setTeamsVersion((v) => v + 1)}
+            />
+          )}
           <TeamSelector
             teams={teams}
             selectedTeam={selectedTeam}
@@ -3551,9 +3670,17 @@ ${"=".repeat(50)}
           >
             <AutoSaveIndicator
               isSaving={saving}
-              isSaved={progressSaved}
-              lastSavedAt={lastAutoSaveTime}
-              t={tf}
+              isSaved={Boolean(draftSavedAt)}
+              lastSavedAt={draftSavedAt || lastAutoSaveTime}
+              t={{
+                saving: tf("saving", "Saving..."),
+                saved: {
+                  am: "ረቂቁ በዚህ መሣሪያ ላይ ተቀምጧል",
+                  om: "Wixineen meeshaa kana irratti olkaa'ameera",
+                  en: "Draft saved on this device",
+                }[currentLang],
+                autoSaveReady: tf("autoSaveReady", "Auto-save ready"),
+              }}
             />
           </div>
 
