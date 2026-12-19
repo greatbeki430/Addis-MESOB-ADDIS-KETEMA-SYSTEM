@@ -340,9 +340,13 @@ export const aiAPI = {
 // CHATBOT API
 // ============================================================
 export const chatbotAPI = {
-  sendMessage: (message) => api.post("/chatbot/message", { message }),
+  sendMessage: (message, language) =>
+    api.post("/chatbot/message", { message, language }),
   getHistory: () => api.get("/chatbot/history"),
   clearSession: () => api.delete("/chatbot/clear"),
+  getSessions: () => api.get("/chatbot/sessions"),
+  switchSession: (id) => api.post(`/chatbot/sessions/${id}/activate`),
+  rateMessage: (payload) => api.post("/chatbot/feedback", payload),
 };
 
 // ============================================================

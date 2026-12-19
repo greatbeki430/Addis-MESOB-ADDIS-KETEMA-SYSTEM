@@ -1,41 +1,116 @@
 // backend/src/controllers/chatbotController.js
-// Manages the user-facing AI chatbot for Addis MESOB System
-// Routes: POST /api/chatbot/message, GET /api/chatbot/history, DELETE /api/chatbot/clear
-
 const ChatSession = require("../models/ChatSession");
+const DailyReport = require("../models/DailyReport");
+const Evaluation = require("../models/Evaluation");
+const Notification = require("../models/Notification");
 const { handleChatMessage } = require("../services/aiService");
 
-// ============================================================
-// POST /api/chatbot/message
-// Body: { message: "user text" }
-// Auth: any authenticated user
-// Returns: { reply, sessionId }
-// ============================================================
+const MAX_STORED_MESSAGES = 100;
+const MAX_CONTEXT_MESSAGES = 10;
+
+// ─── Live-data snapshot injected into every prompt ────────────
+const buildDataContext = async (user) => {
+  try {
+    const since = new Date();
+    since.setDate(since.getDate() - 7);
+
+    const [recentReports, teamEvaluations, unreadNotifications] =
+      await Promise.all([
+        DailyReport.find({ user: user._id, date: { $gte: since } })
+          .sort({ date: -1 })
+          .limit(5)
+          .populate("team", "name")
+          .select("date grandTotal entries.dept entries.total"),
+        Evaluation.find({ team: user.team })
+          .sort({ createdAt: -1 })
+          .limit(2)
+          .select("period scores createdAt"),
+        Notification.countDocuments({ user: user._id, isRead: false }),
+      ]);
+
+    const lines = [];
+
+    if (recentReports.length) {
+      const totals = recentReports.reduce(
+        (sum, r) => sum + (r.grandTotal || 0),
+        0,
+      );
+      lines.push(
+        `RECENT ACTIVITY (last 7 days): ${recentReports.length} daily reports filed, ${totals} total services logged.`,
+      );
+      lines.push(
+        recentReports
+          .map((r) => {
+            const top = [...(r.entries || [])].sort(
+              (a, b) => (b.total || 0) - (a.total || 0),
+            )[0];
+            return `  - ${r.date}: ${r.grandTotal} services${top ? `, busiest: ${top.dept} (${top.total})` : ""}`;
+          })
+          .join("\n"),
+      );
+    } else {
+      lines.push("RECENT ACTIVITY: No daily reports filed in the last 7 days.");
+    }
+
+    if (user.team && teamEvaluations.length) {
+      const ev = teamEvaluations[0];
+      const avg = ev.scores
+        ? Math.round(
+            ev.scores.reduce((s, m) => s + (m.total || 0), 0) /
+              Math.max(ev.scores.length, 1),
+          )
+        : null;
+      lines.push(
+        `TEAM EVALUATION (${ev.period || "latest period"}): ${ev.scores?.length || 0} members scored${avg ? `, team average ${avg}/100` : ""}.`,
+      );
+    }
+
+    if (unreadNotifications > 0) {
+      lines.push(
+        `NOTIFICATIONS: The user has ${unreadNotifications} unread notifications.`,
+      );
+    }
+
+    lines.push(
+      `USER: ${user.name || "User"} — role: ${user.role || "Employee"}${user.team ? ", assigned to a team" : ", no team"}.`,
+    );
+    lines.push(
+      `Current date: ${new Date().toISOString().split("T")[0]}. Use this data when relevant; do not fabricate numbers beyond it.`,
+    );
+
+    return lines.join("\n");
+  } catch (err) {
+    console.warn("[chatbotController] context build failed:", err.message);
+    return "";
+  }
+};
+
+// ─── POST /api/chatbot/message ────────────────────────────────
 const sendMessage = async (req, res) => {
   try {
-    const { message } = req.body;
+    const { message, language } = req.body;
 
-    // ✅ Validate input
-    if (!message || typeof message !== "string" || message.trim() === "") {
-      return res.status(400).json({
-        message: "Message text is required",
-        code: "MESSAGE_REQUIRED",
-      });
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res
+        .status(400)
+        .json({
+          message: "Message text is required",
+          code: "MESSAGE_REQUIRED",
+        });
     }
-
     if (message.length > 1000) {
-      return res.status(400).json({
-        message: "Message too long (max 1000 characters)",
-        code: "MESSAGE_TOO_LONG",
-      });
+      return res
+        .status(400)
+        .json({
+          message: "Message too long (max 1000 characters)",
+          code: "MESSAGE_TOO_LONG",
+        });
     }
 
-    // ✅ Find or create session for this user
     let session = await ChatSession.findOne({
       user: req.user._id,
       isActive: true,
     });
-
     if (!session) {
       session = new ChatSession({
         user: req.user._id,
@@ -44,101 +119,66 @@ const sendMessage = async (req, res) => {
       });
     }
 
-    // ✅ Build conversation history for AI (last 20 messages for context)
-    const recentMessages = session.messages.slice(-20).map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    const recentMessages = session.messages
+      .slice(-MAX_CONTEXT_MESSAGES)
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
 
-    // ✅ User context for personalized responses
     const userContext = {
       name: req.user.name || "User",
       role: req.user.role || "Employee",
       team: req.user.team?.toString() || null,
     };
 
-    console.log(
-      `🤖 Chatbot: User ${userContext.name} asked: "${message.trim().substring(0, 50)}..."`,
+    const dataContext = await buildDataContext(req.user);
+    const uiLanguage = ["am", "en", "om"].includes(language) ? language : "am";
+
+    // handleChatMessage resolves to { reply, followUps, data } — never throws.
+    const result = await handleChatMessage(
+      recentMessages,
+      message.trim(),
+      userContext,
+      dataContext,
+      uiLanguage,
     );
 
-    // ✅ Get AI reply with error handling
-    let reply;
-    try {
-      reply = await handleChatMessage(
-        recentMessages,
-        message.trim(),
-        userContext,
-      );
-    } catch (aiError) {
-      console.error("❌ AI service error:", {
-        message: aiError.message,
-        status: aiError.status,
-        code: aiError.code,
-      });
-
-      // ✅ Return friendly error messages based on error type
-      if (
-        aiError.status === 429 ||
-        aiError.message?.includes("quota") ||
-        aiError.message?.includes("rate limit")
-      ) {
-        reply =
-          "The AI service is currently busy due to high demand. Please try again in a few minutes. If you need immediate help, please contact your team leader.";
-      } else if (
-        aiError.message?.includes("API key") ||
-        aiError.message?.includes("invalid") ||
-        aiError.message?.includes("not found")
-      ) {
-        reply =
-          "I'm having trouble connecting to the AI service. Please contact your system administrator.";
-      } else if (aiError.status === 404) {
-        reply =
-          "The AI service is currently unavailable. Please contact your system administrator.";
-      } else if (aiError.status === 500) {
-        reply =
-          "The AI service is temporarily unavailable. Please try again later or contact support if the issue persists.";
-      } else {
-        reply =
-          "I'm having trouble processing your request. Please try again later or contact support if the issue persists.";
-      }
+    session.messages.push(
+      { role: "user", content: message.trim() },
+      { role: "assistant", content: result.reply },
+    );
+    if (session.messages.length > MAX_STORED_MESSAGES) {
+      session.messages = session.messages.slice(-MAX_STORED_MESSAGES);
     }
-
-    // ✅ Save both messages to session
-    session.messages.push({ role: "user", content: message.trim() });
-    session.messages.push({ role: "assistant", content: reply });
     await session.save();
 
     res.json({
-      reply,
+      reply: result.reply,
+      followUps: result.followUps || [],
+      data: result.data || null,
       sessionId: session._id,
       messageCount: session.messages.length,
     });
   } catch (error) {
-    console.error("❌ Chatbot controller error:", error);
-    res.status(500).json({
-      message: "Chatbot service error",
-      error: error.message,
-      code: "CHATBOT_ERROR",
-    });
+    console.error(
+      "[chatbotController] sendMessage error:",
+      error.code || error.message,
+    );
+    res
+      .status(500)
+      .json({ message: "Chatbot service error", code: "CHATBOT_ERROR" });
   }
 };
 
-// ============================================================
-// GET /api/chatbot/history
-// Returns messages ONLY from the active session
-// Auth: any authenticated user
-// ============================================================
+// ─── GET /api/chatbot/history ─────────────────────────────────
 const getChatHistory = async (req, res) => {
   try {
-    // ✅ Only find ACTIVE sessions - this is the fix!
-    // When a session is cleared, isActive becomes false, so it won't show old messages
     const session = await ChatSession.findOne({
       user: req.user._id,
       isActive: true,
     });
-
     if (!session) {
-      // ✅ Return empty messages array for new sessions
       return res.json({
         messages: [],
         sessionId: null,
@@ -146,64 +186,129 @@ const getChatHistory = async (req, res) => {
         isNewSession: true,
       });
     }
-
-    // ✅ Return messages from active session only
-    const messages = session.messages.slice(-30);
     res.json({
-      messages,
+      messages: session.messages.slice(-30),
       sessionId: session._id,
       messageCount: session.messages.length,
       isNewSession: false,
     });
   } catch (error) {
-    console.error("❌ Get chat history error:", error);
-    res.status(500).json({
-      message: error.message,
-      code: "HISTORY_ERROR",
-    });
+    console.error("[chatbotController] history error:", error.message);
+    res
+      .status(500)
+      .json({ message: "Could not load chat history", code: "HISTORY_ERROR" });
   }
 };
 
-// ============================================================
-// DELETE /api/chatbot/clear
-// Completely clears the user's chat session
-// Auth: any authenticated user
-// ============================================================
+// ─── DELETE /api/chatbot/clear ────────────────────────────────
 const clearChatSession = async (req, res) => {
   try {
-    // ✅ Mark the old session as inactive
-    const oldSession = await ChatSession.findOneAndUpdate(
+    await ChatSession.findOneAndUpdate(
       { user: req.user._id, isActive: true },
-      {
-        isActive: false,
-        // ✅ Keep messages for audit but mark as inactive
-      },
+      { isActive: false },
       { new: true },
     );
-
-    // ✅ Create a brand new active session with no messages
     const newSession = new ChatSession({
       user: req.user._id,
-      messages: [], // ✅ Empty messages array
+      messages: [],
       isActive: true,
     });
     await newSession.save();
-
-    console.log(
-      `🧹 Chat cleared for user ${req.user._id}: old session ${oldSession?._id} closed, new session ${newSession._id} created`,
-    );
-
     res.json({
-      message: "Chat session cleared successfully",
+      message: "Chat session cleared",
       sessionId: newSession._id,
       isNewSession: true,
     });
   } catch (error) {
-    console.error("❌ Clear chat session error:", error);
-    res.status(500).json({
-      message: error.message,
-      code: "CLEAR_ERROR",
+    console.error("[chatbotController] clear error:", error.message);
+    res
+      .status(500)
+      .json({ message: "Could not clear chat session", code: "CLEAR_ERROR" });
+  }
+};
+
+// ─── GET /api/chatbot/sessions — list past sessions ───────────
+const listSessions = async (req, res) => {
+  try {
+    const sessions = await ChatSession.find({ user: req.user._id })
+      .sort({ updatedAt: -1 })
+      .limit(15)
+      .select("isActive updatedAt messages createdAt");
+    res.json({
+      sessions: sessions.map((s) => ({
+        _id: s._id,
+        isActive: s.isActive,
+        updatedAt: s.updatedAt,
+        messageCount: s.messages.length,
+        preview: s.messages.length
+          ? String(s.messages[s.messages.length - 1].content).slice(0, 60)
+          : "(empty)",
+      })),
     });
+  } catch (error) {
+    console.error("[chatbotController] listSessions error:", error.message);
+    res
+      .status(500)
+      .json({ message: "Could not load sessions", code: "SESSIONS_ERROR" });
+  }
+};
+
+// ─── POST /api/chatbot/sessions/:id/activate — switch session ─
+const switchSession = async (req, res) => {
+  try {
+    const target = await ChatSession.findOne({
+      _id: req.params.id,
+      user: req.user._id,
+    });
+    if (!target)
+      return res
+        .status(404)
+        .json({ message: "Session not found", code: "SESSION_NOT_FOUND" });
+
+    await ChatSession.updateMany(
+      { user: req.user._id, isActive: true },
+      { isActive: false },
+    );
+    target.isActive = true;
+    await target.save();
+    res.json({ message: "Session activated", sessionId: target._id });
+  } catch (error) {
+    console.error("[chatbotController] switchSession error:", error.message);
+    res
+      .status(500)
+      .json({ message: "Could not switch session", code: "SWITCH_ERROR" });
+  }
+};
+
+// ─── POST /api/chatbot/feedback — rate a message ──────────────
+const rateMessage = async (req, res) => {
+  try {
+    const { sessionId, index, feedback } = req.body;
+    if (!["up", "down", null].includes(feedback)) {
+      return res
+        .status(400)
+        .json({
+          message: "feedback must be 'up', 'down', or null",
+          code: "BAD_FEEDBACK",
+        });
+    }
+    const session = await ChatSession.findOne({
+      _id: sessionId,
+      user: req.user._id,
+    });
+    if (!session || !session.messages[index]) {
+      return res
+        .status(404)
+        .json({ message: "Message not found", code: "MESSAGE_NOT_FOUND" });
+    }
+    session.messages[index].feedback = feedback;
+    await session.save();
+    res.json({ message: "Feedback recorded" });
+  } catch (error) {
+    console.error("[chatbotController] feedback error:", error.message);
+    res
+      .status(500)
+      .json({ message: "Could not record feedback", code: "FEEDBACK_ERROR" });
   }
 };
 
@@ -211,4 +316,7 @@ module.exports = {
   sendMessage,
   getChatHistory,
   clearChatSession,
+  listSessions,
+  switchSession,
+  rateMessage,
 };

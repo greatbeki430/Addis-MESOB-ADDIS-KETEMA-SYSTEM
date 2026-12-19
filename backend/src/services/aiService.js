@@ -25,10 +25,6 @@ const VISION_TIMEOUT_MS = 30000; // 30 seconds for vision
 
 // ============================================================
 // SMALL UTILITY — hard timeout wrapper
-// Used so a slow/hanging provider call fails fast with a proper
-// JSON error response instead of hanging until the platform's own
-// proxy kills the connection with zero response bytes (which shows
-// up in the browser as a misleading "CORS blocked" error).
 // ============================================================
 const withTimeout = (promise, ms = AI_TIMEOUT_MS, label = "AI request") => {
   let timeoutId;
@@ -198,7 +194,7 @@ const normalizeAIError = (err, provider = "unknown") => {
 };
 
 // ============================================================
-// SYSTEM CONTEXT - UPDATED WITH CORRECT INFORMATION
+// SYSTEM CONTEXT
 // ============================================================
 const SYSTEM_CONTEXT = `You are MESOB Assistant, an AI assistant embedded in the internal staff management platform for Addis MESOB (Addis Ketema Sub-City Administration).
 
@@ -799,12 +795,93 @@ Professional tone. Under 300 words.`;
 };
 
 // ============================================================
-// 5. CHATBOT CONVERSATION HANDLER
+// CHATBOT TOOLS — function declarations for Gemini tool calling
 // ============================================================
+const CHATBOT_TOOLS = [
+  {
+    name: "getDailyReports",
+    description:
+      "Get the current user's recent daily service reports with totals and departments.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        days: { type: "NUMBER", description: "How many days back (default 7)" },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "searchDocuments",
+    description:
+      "Search the CRRSA Document Vault by keyword. Returns titles, reference numbers and summaries.",
+    parameters: {
+      type: "OBJECT",
+      properties: { query: { type: "STRING" } },
+      required: ["query"],
+    },
+  },
+  {
+    name: "findServices",
+    description:
+      "Find CRRSA citizen services matching a description of the citizen's need.",
+    parameters: {
+      type: "OBJECT",
+      properties: { query: { type: "STRING" } },
+      required: ["query"],
+    },
+  },
+];
+
+const runChatToolCall = async (name, args, user) => {
+  const DailyReport = require("../models/DailyReport");
+  const Service = require("../models/Service");
+  try {
+    if (name === "getDailyReports") {
+      const since = new Date();
+      since.setDate(since.getDate() - (args?.days || 7));
+      const reports = await DailyReport.find({
+        user: user._id,
+        date: { $gte: since },
+      })
+        .sort({ date: -1 })
+        .limit(10)
+        .populate("team", "name")
+        .select(
+          "date grandTotal entries.dept entries.total entries.male entries.female",
+        );
+      return JSON.stringify(reports);
+    }
+    if (name === "searchDocuments") {
+      const Document = require("../models/Document");
+      const docs = await Document.find({
+        $or: [
+          { title: new RegExp(args.query, "i") },
+          { referenceNumber: new RegExp(args.query, "i") },
+        ],
+      })
+        .limit(5)
+        .select("title referenceNumber documentType aiExtractedData.summary");
+      return JSON.stringify(docs);
+    }
+    if (name === "findServices") {
+      const Service = require("../models/Service");
+      const services = await Service.find({ active: true })
+        .limit(30)
+        .select("name nameEn dept deptEn");
+      return JSON.stringify(services);
+    }
+    return "Unknown tool";
+  } catch (err) {
+    return JSON.stringify({ error: err.message });
+  }
+};
+
 const handleChatMessage = async (
   conversationHistory,
   userMessage,
   userContext,
+  dataContext = "",
+  uiLanguage = "am",
 ) => {
   if (
     !geminiInitialized &&
@@ -812,42 +889,67 @@ const handleChatMessage = async (
     !cohereInitialized &&
     !deepseekInitialized
   ) {
-    return "I'm currently unable to connect to any AI service. Please try again later or contact your system administrator.";
+    return {
+      reply:
+        "I'm currently unable to connect to any AI service. Please try again later or contact your system administrator.",
+      followUps: [],
+      data: null,
+    };
   }
+
+  const langRule =
+    uiLanguage === "am"
+      ? "Reply in formal, professional Amharic (Ethiopic script)."
+      : uiLanguage === "om"
+        ? "Reply in Afaan Oromoo."
+        : "Reply in English.";
+  const detected = /[\u1200-\u137F]/.test(userMessage) ? "am" : uiLanguage;
 
   const chatSystemPrompt = `${SYSTEM_CONTEXT}
 
 You are the user-facing assistant chatbot. Current user:
-Name: ${userContext.name || "User"}
-Role: ${userContext.role || "Employee"}
+Name: ${userContext.name}
+Role: ${userContext.role}
 Team: ${userContext.team || "No team assigned"}
 
-You can help with:
-- Explaining how to use any part of the system (Dashboard, Daily Reports, Evaluation, Forum, Services, Document Vault)
-- Describing departments and their services in detail
-- Guiding navigation: tell the user exactly which menu item or path to use
-- Answering questions about evaluations, reports, daily logs, and documents
-- Explaining what each evaluation criterion means
-- Answering in Amharic or English — always match the user's language
-- Providing tips and best practices for government service delivery
+=== LIVE SYSTEM DATA (authoritative — never contradict it, never invent numbers beyond it) ===
+${dataContext || "No live data available for this user."}
+=== END LIVE DATA ===
 
-IMPORTANT - If asked "who developed this system", always say:
-"This system was developed by Gezahegn Bekele and Bayisa Bekele from the Addis Ketema Branch Addis MESOB IT Department."
+${langRule} If the user writes in Amharic, always answer in Amharic regardless of the default.
 
-If asked about vendors or external contacts, politely explain that the system was built in-house by the Addis MESOB IT team.
+After your answer, suggest exactly 3 short follow-up questions the user might ask next (max 6 words each, in the same language as your reply).
 
-System pages:
-- /dashboard: Overview stats, AI digest, department performance charts
-- /forum: Peer Forum Report — fill attendance, topics, agreements, gaps
-- /evaluation: Score team members on 5 criteria, view rankings, export PDF
-- /report: Daily Report — log daily services per department
-- /services: Browse all CRRSA service catalogue
-- /analytics: Generate Excel/PDF/Word reports by period
-- /documents: Document Vault — upload, search, download official documents
-- /users: User management (admin only)
-- /teams: Team management (superadmin only)
+CRITICAL — OUTPUT FORMAT: Return ONLY valid JSON, no markdown fences:
+{
+  "reply": "your full answer, markdown allowed (headings, bullet lists, tables)",
+  "followUps": ["question 1", "question 2", "question 3"]
+}
 
-Keep responses under 200 words.`;
+Keep the reply under 220 words unless the user asks for detail.
+If asked "who developed this system", say: "This system was developed by Gezahegn Bekele and Bayisa Bekele from the Addis Ketema Branch Addis MESOB IT Department."
+If you genuinely don't know something from the live data, say so and guide the user to the right page.`;
+
+  const parseStructured = (text) => {
+    try {
+      const match = text.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        if (parsed.reply) {
+          return {
+            reply: parsed.reply,
+            followUps: Array.isArray(parsed.followUps)
+              ? parsed.followUps.slice(0, 3)
+              : [],
+            data: parsed.data || null,
+          };
+        }
+      }
+    } catch {
+      /* fall through */
+    }
+    return { reply: text, followUps: [], data: null };
+  };
 
   try {
     const history = (conversationHistory || []).slice(-10).map((m) => ({
@@ -855,21 +957,73 @@ Keep responses under 200 words.`;
       content: m.content,
     }));
 
-    const result = await generateText(userMessage, chatSystemPrompt, history);
-    return result;
-  } catch (err) {
-    console.error("[aiService] chatbot failed:", err.message);
+    // ── Gemini path with tool calling (only when Gemini is available) ──
+    if (geminiInitialized && geminiClient) {
+      try {
+        const tools = [{ functionDeclarations: CHATBOT_TOOLS }];
+        const chat = geminiClient.chats.create({
+          model: GEMINI_MODEL,
+          config: {
+            systemInstruction: chatSystemPrompt,
+            tools,
+            maxOutputTokens: 4096,
+          },
+          history: history.map((m) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: m.content }],
+          })),
+        });
 
-    if (err.code === "AI_AUTH_ERROR") {
-      return "I'm unable to process requests right now due to an authentication issue. Please contact your system administrator.";
+        let response = await chat.sendMessage({ message: userMessage });
+        let fnCalls = response.functionCalls || [];
+
+        let guard = 0;
+        while (fnCalls.length > 0 && guard < 3) {
+          guard++;
+          const parts = [{ text: "Tool results:" }];
+          for (const call of fnCalls) {
+            const result = await runChatToolCall(call.name, call.args, {
+              _id: userContext._id,
+              name: userContext.name,
+              role: userContext.role,
+              team: userContext.team,
+            });
+            parts.push({
+              functionResponse: {
+                name: call.name,
+                response: { result: String(result).slice(0, 4000) },
+              },
+            });
+          }
+          response = await chat.sendMessage({ message: parts });
+          fnCalls = response.functionCalls || [];
+        }
+
+        const text = response.text || "";
+        if (text.trim()) return parseStructured(text);
+        // fall through to the general chain if Gemini returned nothing usable
+      } catch (err) {
+        console.warn(
+          "[aiService] Gemini tool-chat failed, falling back:",
+          err.code || err.message,
+        );
+      }
     }
-    if (err.code === "AI_RATE_LIMIT") {
-      return "The AI service is currently busy. Please try again in a few minutes.";
-    }
-    if (err.code === "ALL_PROVIDERS_FAILED") {
-      return "All AI services are currently unavailable. Please try again later or contact support.";
-    }
-    return "I'm having trouble processing your request. Please try again.";
+
+    // ── General provider chain (Groq / Cohere / DeepSeek) ──
+    const text = await generateText(userMessage, chatSystemPrompt, history);
+    return parseStructured(text);
+  } catch (err) {
+    console.error("[aiService] chatbot failed:", err.code || err.message);
+    const reply =
+      err.code === "AI_RATE_LIMIT"
+        ? "The AI service is currently busy. Please try again in a few minutes."
+        : err.code === "AI_AUTH_ERROR"
+          ? "I'm unable to process requests right now due to a configuration issue. Please contact your system administrator."
+          : err.code === "ALL_PROVIDERS_FAILED"
+            ? "All AI services are currently unavailable. Please try again later."
+            : "I'm having trouble processing your request. Please try again.";
+    return { reply, followUps: [], data: null };
   }
 };
 
@@ -1157,9 +1311,6 @@ Under 250 words. Plain text, no markdown.`;
 
 // ============================================================
 // 16. GOLDEN MONDAY — GALLERY DOCUMENT CATEGORIZATION (text-based)
-// Used for PDFs/Word docs, where vision isn't an option. Routes through
-// the full Gemini → Groq → Cohere → DeepSeek text chain, since none of
-// this needs vision capability.
 // ============================================================
 const categorizeGalleryDocumentText = async (
   extractedText,

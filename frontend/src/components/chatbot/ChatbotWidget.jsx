@@ -1,13 +1,16 @@
 // frontend/src/components/chatbot/ChatbotWidget.jsx
-// Full-featured AI chatbot widget — Global, Amharic + English
-// Features: chat history, quick actions, complaint helper, translation, service search
+// MESOB Assistant — 2026 upgrade
+// 3D orb launcher · glassmorphism panel · live-data answers · voice input
+// message actions (copy / regenerate / feedback) · session manager ·
+// follow-up chips · safe markdown · data cards
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import { chatbotAPI, aiAPI } from "../../services/api";
-import { C } from "../../styles/theme";
-
-// ✅ Import react-icons
+import { C, F, shadows } from "../../styles/theme";
+import ChatMarkdown from "./ChatMarkdown";
+import AIOrb from "./AIOrb";
+import { getAIErrorMessage } from "../../utils/aiErrors";
 import {
   FiMessageSquare,
   FiTool,
@@ -18,434 +21,212 @@ import {
   FiStar,
   FiUsers,
   FiFolder,
-  FiKey,
   FiCopy,
   FiAlertCircle,
-  FiCheckCircle,
-  FiInfo,
   FiBook,
-  FiBriefcase,
-  FiUser,
+  FiInfo,
   FiGlobe,
   FiSend,
-  FiLoader,
   FiSearch,
   FiClock,
-  FiUserCheck,
-  FiBarChart2,
-  FiUsers as FiUsersIcon,
+  FiRefreshCw,
+  FiMic,
+  FiMicOff,
+  FiThumbsUp,
+  FiThumbsDown,
+  FiList,
+  FiVolume2,
+  FiChevronLeft,
 } from "react-icons/fi";
 
-// ─── Markdown Renderer ──────────────────────────────────────────
-const MarkdownRenderer = ({ content }) => {
-  // Split content into lines
-  const lines = content.split("\n");
-
-  const renderText = (text) => {
-    let formatted = text;
-
-    // Bold: **text** -> <strong>text</strong>
-    formatted = formatted.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
-
-    // Italic: *text* -> <em>text</em>
-    formatted = formatted.replace(/\*(.*?)\*/g, "<em>$1</em>");
-
-    // Inline code: `text` -> <code>text</code>
-    formatted = formatted.replace(/`(.*?)`/g, "<code>$1</code>");
-
-    // Links: [text](url) -> <a href="url">text</a>
-    formatted = formatted.replace(
-      /\[(.*?)\]\((.*?)\)/g,
-      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-    );
-
-    return formatted;
-  };
-
-  const renderTable = (rows) => {
-    if (!rows || rows.length === 0) return null;
-
-    const headerRow = rows[0];
-    const dataRows = rows.slice(1);
-
-    const filteredDataRows = dataRows.filter(
-      (row) => !row.every((cell) => /^[-:]+$/.test(cell.trim())),
-    );
-
-    let alignments = [];
-    let tableRows = [headerRow, ...filteredDataRows];
-
-    if (
-      dataRows.length > 0 &&
-      dataRows[0].every((cell) => /^[-:]+$/.test(cell.trim()))
-    ) {
-      alignments = dataRows[0].map((cell) => {
-        const trimmed = cell.trim();
-        if (trimmed.startsWith(":") && trimmed.endsWith(":")) return "center";
-        if (trimmed.endsWith(":")) return "right";
-        if (trimmed.startsWith(":")) return "left";
-        return "left";
-      });
-      tableRows = [headerRow, ...filteredDataRows];
-    }
-
-    return (
-      <div style={{ overflowX: "auto", margin: "8px 0" }}>
-        <table
-          style={{
-            width: "100%",
-            borderCollapse: "collapse",
-            fontSize: "12px",
-            backgroundColor: "#fff",
-            borderRadius: "6px",
-            overflow: "hidden",
-            boxShadow: "0 1px 3px rgba(0,0,0,0.08)",
-          }}
-        >
-          <thead>
-            <tr style={{ backgroundColor: "#F1F5F9" }}>
-              {tableRows[0]?.map((cell, idx) => (
-                <th
-                  key={idx}
-                  style={{
-                    padding: "6px 10px",
-                    textAlign: alignments[idx] || "left",
-                    borderBottom: "2px solid #E2E8F0",
-                    fontWeight: 600,
-                    color: "#0F172A",
-                    fontSize: "11px",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.3px",
-                  }}
-                  dangerouslySetInnerHTML={{ __html: renderText(cell) }}
-                />
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {tableRows.slice(1).map((row, rowIdx) => (
-              <tr
-                key={rowIdx}
-                style={{
-                  backgroundColor: rowIdx % 2 === 0 ? "#FFFFFF" : "#F8FAFC",
-                  transition: "background-color 0.15s",
-                }}
-              >
-                {row.map((cell, cellIdx) => (
-                  <td
-                    key={cellIdx}
-                    style={{
-                      padding: "6px 10px",
-                      textAlign: alignments[cellIdx] || "left",
-                      borderBottom: "1px solid #F1F5F9",
-                      fontSize: "12px",
-                      color: "#1E293B",
-                      wordBreak: "break-word",
-                    }}
-                    dangerouslySetInnerHTML={{ __html: renderText(cell) }}
-                  />
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  };
-
-  // Process lines to build elements
-  const elements = [];
-  let inTable = false;
-  let tableRows = [];
-
-  // Process lines
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    // Check for table start
-    if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-      if (!inTable) {
-        inTable = true;
-        tableRows = [];
-      }
-      const cells = trimmed
-        .slice(1, -1)
-        .split("|")
-        .map((cell) => cell.trim());
-      tableRows.push(cells);
-      continue;
-    }
-
-    // End of table
-    if (inTable && !trimmed.startsWith("|")) {
-      elements.push(
-        <div key={`table-${elements.length}`}>{renderTable(tableRows)}</div>,
-      );
-      inTable = false;
-      tableRows = [];
-    }
-
-    // Headers
-    if (trimmed.startsWith("### ")) {
-      elements.push(
-        <h4
-          key={`h4-${i}`}
-          style={{
-            margin: "12px 0 4px 0",
-            fontSize: "14px",
-            fontWeight: 700,
-            color: "#0F172A",
-          }}
-          dangerouslySetInnerHTML={{ __html: renderText(trimmed.slice(4)) }}
-        />,
-      );
-      continue;
-    }
-
-    if (trimmed.startsWith("## ")) {
-      elements.push(
-        <h3
-          key={`h3-${i}`}
-          style={{
-            margin: "14px 0 6px 0",
-            fontSize: "15px",
-            fontWeight: 700,
-            color: "#0F172A",
-          }}
-          dangerouslySetInnerHTML={{ __html: renderText(trimmed.slice(3)) }}
-        />,
-      );
-      continue;
-    }
-
-    if (trimmed.startsWith("# ")) {
-      elements.push(
-        <h2
-          key={`h2-${i}`}
-          style={{
-            margin: "16px 0 8px 0",
-            fontSize: "17px",
-            fontWeight: 700,
-            color: "#0F172A",
-            borderBottom: "2px solid #E2E8F0",
-            paddingBottom: "4px",
-          }}
-          dangerouslySetInnerHTML={{ __html: renderText(trimmed.slice(2)) }}
-        />,
-      );
-      continue;
-    }
-
-    // Unordered lists
-    if (trimmed.startsWith("- ")) {
-      elements.push(
-        <div
-          key={`li-${i}`}
-          style={{
-            paddingLeft: "16px",
-            margin: "2px 0",
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "6px",
-          }}
-        >
-          <span style={{ color: "#2563EB", fontSize: "12px" }}>•</span>
-          <span
-            style={{ fontSize: "12px", color: "#1E293B" }}
-            dangerouslySetInnerHTML={{ __html: renderText(trimmed.slice(2)) }}
-          />
-        </div>,
-      );
-      continue;
-    }
-
-    // Ordered lists
-    const orderedMatch = trimmed.match(/^(\d+)\.\s+(.+)/);
-    if (orderedMatch) {
-      elements.push(
-        <div
-          key={`ol-${i}`}
-          style={{
-            paddingLeft: "16px",
-            margin: "2px 0",
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "6px",
-          }}
-        >
-          <span
-            style={{
-              color: "#64748B",
-              fontSize: "12px",
-              fontWeight: 600,
-              minWidth: "18px",
-            }}
-          >
-            {orderedMatch[1]}.
-          </span>
-          <span
-            style={{ fontSize: "12px", color: "#1E293B" }}
-            dangerouslySetInnerHTML={{ __html: renderText(orderedMatch[2]) }}
-          />
-        </div>,
-      );
-      continue;
-    }
-
-    // Separators
-    if (trimmed === "---") {
-      elements.push(
-        <hr
-          key={`hr-${i}`}
-          style={{
-            margin: "8px 0",
-            border: "none",
-            borderTop: "1px solid #E2E8F0",
-          }}
-        />,
-      );
-      continue;
-    }
-
-    // Blockquotes
-    if (trimmed.startsWith("> ")) {
-      elements.push(
-        <div
-          key={`blockquote-${i}`}
-          style={{
-            margin: "4px 0",
-            padding: "6px 12px",
-            borderLeft: "3px solid #2563EB",
-            backgroundColor: "#F8FAFC",
-            borderRadius: "0 4px 4px 0",
-          }}
-        >
-          <span
-            style={{ fontSize: "12px", color: "#475569" }}
-            dangerouslySetInnerHTML={{ __html: renderText(trimmed.slice(2)) }}
-          />
-        </div>,
-      );
-      continue;
-    }
-
-    // Empty line
-    if (trimmed === "") {
-      elements.push(<div key={`space-${i}`} style={{ height: "4px" }} />);
-      continue;
-    }
-
-    // Regular paragraph
-    if (trimmed) {
-      elements.push(
-        <p
-          key={`p-${i}`}
-          style={{
-            margin: "4px 0",
-            fontSize: "12px",
-            color: "#1E293B",
-            lineHeight: "1.6",
-          }}
-          dangerouslySetInnerHTML={{ __html: renderText(trimmed) }}
-        />,
-      );
-    }
-  }
-
-  // Handle trailing table
-  if (inTable) {
-    elements.push(<div key="table-end">{renderTable(tableRows)}</div>);
-  }
-
-  return <div>{elements}</div>;
+// ─── Glass panel style ────────────────────────────────────────
+const glass = {
+  background: "rgba(255,255,255,0.88)",
+  backdropFilter: "blur(20px) saturate(1.4)",
+  WebkitBackdropFilter: "blur(20px) saturate(1.4)",
+  border: `1px solid ${C.border}`,
 };
 
-// ─── Message bubble ──────────────────────────────────────────
-const ChatMessage = ({ msg }) => {
+// ─── Message bubble ───────────────────────────────────────────
+const ChatMessage = ({ msg, onAction, isLast }) => {
   const isUser = msg.role === "user";
   const isSystem = msg.role === "system";
 
-  if (isSystem) {
+  if (isSystem)
     return (
       <div style={{ textAlign: "center", margin: "6px 0" }}>
         <span
           style={{
-            fontSize: "11px",
-            color: "#94A3B8",
-            background: "#F1F5F9",
+            fontSize: 11,
+            color: C.muted,
+            background: C.bg,
             padding: "2px 10px",
-            borderRadius: "99px",
+            borderRadius: 99,
           }}
         >
           {msg.content}
         </span>
       </div>
     );
-  }
 
   return (
     <div
+      className="cm-msg"
       style={{
         display: "flex",
         justifyContent: isUser ? "flex-end" : "flex-start",
-        marginBottom: "8px",
-        gap: "6px",
+        marginBottom: 10,
+        gap: 8,
         alignItems: "flex-start",
       }}
     >
       {!isUser && (
         <div
           style={{
-            width: 26,
-            height: 26,
-            background: C.primary || "#2563EB",
-            borderRadius: "50%",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontSize: 13,
+            width: 28,
+            height: 28,
             flexShrink: 0,
+            borderRadius: "50%",
+            background: `linear-gradient(135deg, ${C.primary}, ${C.light})`,
+            display: "grid",
+            placeItems: "center",
             color: "#fff",
-            marginTop: "2px",
+            boxShadow: `0 2px 8px ${C.primary}55`,
           }}
         >
           <FiMessageSquare size={14} />
         </div>
       )}
-      <div
-        style={{
-          maxWidth: "78%",
-          padding: "10px 14px",
-          borderRadius: isUser ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-          background: isUser ? "#2563EB" : "#F1F5F9",
-          color: isUser ? "#fff" : "#1E293B",
-          fontSize: "13px",
-          lineHeight: "1.55",
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-word",
-          overflow: "hidden",
-        }}
-      >
-        {isUser ? msg.content : <MarkdownRenderer content={msg.content} />}
-        {msg.timestamp && (
+      <div style={{ maxWidth: "82%", minWidth: 0 }}>
+        <div
+          style={{
+            padding: "10px 14px",
+            borderRadius: isUser ? "18px 18px 4px 18px" : "4px 18px 18px 18px",
+            background: isUser
+              ? `linear-gradient(135deg, ${C.primary}, ${C.light})`
+              : "rgba(255,255,255,0.95)",
+            border: isUser ? "none" : `1px solid ${C.border}`,
+            color: isUser ? "#fff" : "#1E293B",
+            fontSize: 13,
+            lineHeight: 1.55,
+            boxShadow: isUser ? `0 2px 10px ${C.primary}44` : shadows.sm,
+            wordBreak: "break-word",
+          }}
+        >
+          {isUser ? msg.content : <ChatMarkdown content={msg.content} />}
+          {/* data card: structured stats the backend may attach */}
+          {msg.data?.stats && (
+            <div
+              style={{
+                marginTop: 8,
+                display: "flex",
+                gap: 8,
+                flexWrap: "wrap",
+                background: C.bg,
+                borderRadius: 8,
+                padding: 10,
+              }}
+            >
+              {msg.data.stats.map((s, i) => (
+                <div key={i} style={{ textAlign: "center", minWidth: 60 }}>
+                  <div
+                    style={{ fontWeight: 800, fontSize: 16, color: C.primary }}
+                  >
+                    {s.value}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 10,
+                      color: C.muted,
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    {s.label}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {msg.timestamp && (
+            <div
+              style={{
+                fontSize: 10,
+                opacity: 0.65,
+                marginTop: 6,
+                display: "flex",
+                alignItems: "center",
+                gap: 4,
+                justifyContent: isUser ? "flex-end" : "flex-start",
+              }}
+            >
+              <FiClock size={10} />
+              {new Date(msg.timestamp).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* actions under assistant messages */}
+        {!isUser && (
           <div
+            className="cm-actions"
             style={{
-              fontSize: "10px",
-              opacity: 0.6,
-              marginTop: "6px",
-              textAlign: isUser ? "right" : "left",
-              borderTop: isUser
-                ? "1px solid rgba(255,255,255,0.2)"
-                : "1px solid rgba(0,0,0,0.05)",
-              paddingTop: "4px",
+              display: isLast ? "flex" : undefined,
+              gap: 10,
+              marginTop: 4,
+              marginLeft: 4,
             }}
           >
-            <FiClock size={10} style={{ marginRight: "2px" }} />
-            {new Date(msg.timestamp).toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
+            <IconAction
+              icon={<FiCopy size={12} />}
+              label="Copy"
+              onClick={() => navigator.clipboard?.writeText(msg.content)}
+            />
+            <IconAction
+              icon={<FiRefreshCw size={12} />}
+              label="Regenerate"
+              onClick={() => onAction?.("regenerate", msg)}
+              hidden={!isLast}
+            />
+            <IconAction
+              icon={<FiVolume2 size={12} />}
+              label="Listen"
+              onClick={() => onAction?.("speak", msg)}
+            />
+            <IconAction
+              icon={
+                msg.feedback === "up" ? (
+                  <FiThumbsUp size={12} color={C.primary} />
+                ) : (
+                  <FiThumbsUp size={12} />
+                )
+              }
+              label=""
+              onClick={() =>
+                onAction?.("feedback", {
+                  msg,
+                  value: msg.feedback === "up" ? null : "up",
+                })
+              }
+            />
+            <IconAction
+              icon={
+                msg.feedback === "down" ? (
+                  <FiThumbsDown size={12} color="#DC2626" />
+                ) : (
+                  <FiThumbsDown size={12} />
+                )
+              }
+              label=""
+              onClick={() =>
+                onAction?.("feedback", {
+                  msg,
+                  value: msg.feedback === "down" ? null : "down",
+                })
+              }
+            />
           </div>
         )}
       </div>
@@ -453,88 +234,66 @@ const ChatMessage = ({ msg }) => {
   );
 };
 
-// ─── Quick action chip ────────────────────────────────────────
-const QuickChip = ({ label, onClick, icon }) => (
-  <button
-    onClick={onClick}
-    style={{
-      background: "#EFF6FF",
-      border: "1px solid #BFDBFE",
-      borderRadius: "99px",
-      padding: "5px 12px",
-      fontSize: "12px",
-      color: "#1D4ED8",
-      cursor: "pointer",
-      whiteSpace: "nowrap",
-      display: "inline-flex",
-      alignItems: "center",
-      gap: "4px",
-      transition: "all 0.15s",
-    }}
-    onMouseEnter={(e) => {
-      e.currentTarget.style.background = "#DBEAFE";
-    }}
-    onMouseLeave={(e) => {
-      e.currentTarget.style.background = "#EFF6FF";
-    }}
-  >
-    {icon && <span style={{ fontSize: "14px" }}>{icon}</span>}
-    {label}
-  </button>
-);
+const IconAction = ({ icon, label, onClick, hidden }) => {
+  const [hover, setHover] = useState(false);
+  if (hidden) return null;
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        background: "none",
+        border: "none",
+        cursor: "pointer",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 3,
+        fontSize: 10.5,
+        color: hover ? C.primary : C.muted,
+        padding: "2px 4px",
+        borderRadius: 6,
+        fontFamily: F.sans,
+        transition: "color 0.15s",
+      }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
+      {icon} {label}
+    </button>
+  );
+};
 
-// ─── Tab button ───────────────────────────────────────────────
-// ─── Tab button ───────────────────────────────────────────────
-const TabBtn = ({ label, active, onClick, icon }) => (
-  <button
-    onClick={onClick}
-    style={{
-      flex: 1,
-      padding: "7px 4px",
-      background: active ? "rgba(255,255,255,0.25)" : "rgba(255,255,255,0.08)",
-      color: active ? "#fff" : "rgba(255,255,255,0.7)",
-      border: active ? "1px solid rgba(255,255,255,0.3)" : "none",
-      borderRadius: "8px",
-      fontSize: "11px",
-      fontWeight: active ? 600 : 400,
-      cursor: "pointer",
-      transition: "all 0.15s",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: "3px",
-    }}
-  >
-    <span style={{ fontSize: "14px" }}>{icon}</span> {label}
-  </button>
-);
+// ─── Chip ─────────────────────────────────────────────────────
+const QuickChip = ({ label, icon, onClick }) => {
+  const [hover, setHover] = useState(false);
+  return (
+    <button
+      onClick={onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        background: hover ? C.primary : "#fff",
+        color: hover ? "#fff" : C.primary,
+        border: `1px solid ${C.border}`,
+        borderRadius: 99,
+        padding: "5px 12px",
+        fontSize: 12,
+        cursor: "pointer",
+        whiteSpace: "nowrap",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 5,
+        fontFamily: F.sans,
+        fontWeight: 500,
+        boxShadow: hover ? `0 2px 10px ${C.primary}44` : "none",
+        transition: "all 0.2s",
+      }}
+    >
+      {icon} {label}
+    </button>
+  );
+};
 
-// ─── Tool button ──────────────────────────────────────────────
-const ToolBtn = ({ label, active, onClick, icon }) => (
-  <button
-    onClick={onClick}
-    style={{
-      flex: 1,
-      padding: "8px 4px",
-      background: active ? "#2563EB" : "#F1F5F9",
-      color: active ? "#fff" : "#475569",
-      border: "none",
-      borderRadius: "8px",
-      fontSize: "12px",
-      fontWeight: 600,
-      cursor: "pointer",
-      display: "flex",
-      flexDirection: "column",
-      alignItems: "center",
-      gap: "2px",
-    }}
-  >
-    <span style={{ fontSize: "16px" }}>{icon}</span>
-    {label}
-  </button>
-);
-
-// ─── Main component ───────────────────────────────────────────
+// ─── Main ─────────────────────────────────────────────────────
 export default function ChatbotWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("chat");
@@ -543,8 +302,9 @@ export default function ChatbotWidget() {
   const [isLoading, setIsLoading] = useState(false);
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
-
-  // Tools tab state
+  const [followUps, setFollowUps] = useState([]);
+  const [sessions, setSessions] = useState(null); // null = not loaded
+  const [listening, setListening] = useState(false);
   const [toolMode, setToolMode] = useState(null);
   const [toolInput, setToolInput] = useState("");
   const [toolResult, setToolResult] = useState(null);
@@ -553,92 +313,99 @@ export default function ChatbotWidget() {
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const recogRef = useRef(null);
   const { user } = useAuth();
 
-  // Load chat history on first open
+  // ─── History ───────────────────────────────────────────────
   useEffect(() => {
-    let isMounted = true;
-
+    let mounted = true;
     if (isOpen && !sessionLoaded && user) {
       chatbotAPI
         .getHistory()
         .then((res) => {
-          if (!isMounted) return;
-          const msgs = res.data.messages || [];
-          if (msgs.length > 0) {
-            setMessages(
-              msgs.map((m) => ({ ...m, timestamp: m.timestamp || new Date() })),
-            );
-          } else {
-            setMessages([
-              {
-                role: "assistant",
-                content: user?.name
-                  ? `Hello ${user.name}! 👋 I'm your MESOB Assistant.\n\nሰላም ${user.name}! 🌟 የ MESOB ረዳትዎ ነኝ።\n\nYou can ask me anything about the system, CRRSA services, or get help with reports and evaluations. Use the Tools tab for translation, complaint handling, and service lookup.`
-                  : "Hello! I'm your MESOB Assistant. Ask me anything about the system or CRRSA services.",
-                timestamp: new Date(),
-              },
-            ]);
-          }
-          if (isMounted) setSessionLoaded(true);
+          if (!mounted) return;
+          const msgs = (res.data.messages || []).map((m) => ({
+            ...m,
+            timestamp: m.timestamp || m.createdAt || new Date(),
+          }));
+          setMessages(
+            msgs.length
+              ? msgs
+              : [
+                  {
+                    role: "assistant",
+                    content:
+                      `Hello ${user?.name || ""}! 👋 I'm your MESOB Assistant.\n\n` +
+                      `ሰላም ${user?.name || ""}! 🌟 የ MESOB ረዳትዎ ነኝ።\n\n` +
+                      "I'm connected to live system data — ask me about your team's performance, " +
+                      "your daily reports, evaluations, or any CRRSA service. Try the mic to talk!",
+                    timestamp: new Date(),
+                  },
+                ],
+          );
+          setSessionLoaded(true);
         })
         .catch(() => {
-          if (isMounted) setSessionLoaded(true);
+          if (mounted) setSessionLoaded(true);
         });
     }
-
     return () => {
-      isMounted = false;
+      mounted = false;
     };
   }, [isOpen, sessionLoaded, user]);
 
-  // Auto-scroll
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, isLoading]);
 
-  // Reset unread on open
   useEffect(() => {
-    if (isOpen) {
-      const timer = setTimeout(() => {
-        setUnreadCount(0);
-      }, 0);
-      return () => clearTimeout(timer);
-    }
+    if (isOpen) setUnreadCount(0);
   }, [isOpen]);
 
-  // Focus input on open
   useEffect(() => {
-    if (isOpen && activeTab === "chat") {
-      setTimeout(() => inputRef.current?.focus(), 100);
-    }
+    if (isOpen && activeTab === "chat")
+      setTimeout(() => inputRef.current?.focus(), 150);
   }, [isOpen, activeTab]);
 
-  const sendMessage = useCallback(
-    async (text) => {
+  // ─── Core send ─────────────────────────────────────────────
+  const doSend = useCallback(
+    async (text, { regenerate = false, replaceCount = 0 } = {}) => {
       const trimmed = (text || input).trim();
       if (!trimmed || isLoading) return;
 
-      const userMsg = { role: "user", content: trimmed, timestamp: new Date() };
-      setMessages((prev) => [...prev, userMsg]);
-      setInput("");
       setIsLoading(true);
+      setFollowUps([]);
+      setInput("");
+
+      setMessages((prev) => {
+        if (regenerate)
+          return prev.slice(0, Math.max(prev.length - replaceCount, 0));
+        return [
+          ...prev,
+          { role: "user", content: trimmed, timestamp: new Date() },
+        ];
+      });
 
       try {
         const res = await chatbotAPI.sendMessage(trimmed);
         const reply = res.data.reply;
         setMessages((prev) => [
           ...prev,
-          { role: "assistant", content: reply, timestamp: new Date() },
+          {
+            role: "assistant",
+            content: reply,
+            data: res.data.data || null,
+            timestamp: new Date(),
+          },
         ]);
+        setFollowUps(res.data.followUps || []);
         if (!isOpen) setUnreadCount((c) => c + 1);
-      } catch {
+      } catch (err) {
         setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
-            content:
-              "I'm having trouble connecting. Please try again.\n\nለምላሽ ችግር አጋጥሟል። እባክዎ እንደገና ይሞክሩ።",
+            content: `⚠️ ${getAIErrorMessage(err, "Message")}\n\nለምላሽ ችግር አጋጥሟል። እባክዎ እንደገና ይሞክሩ።`,
             timestamp: new Date(),
           },
         ]);
@@ -652,18 +419,93 @@ export default function ChatbotWidget() {
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      doSend();
     }
   };
 
+  // ─── Message actions ───────────────────────────────────────
+  const handleAction = useCallback(
+    (type, payload) => {
+      if (type === "speak") {
+        if (!("speechSynthesis" in window)) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(
+          payload.content.replace(/[#*`|>-]/g, "").slice(0, 600),
+        );
+        utter.lang = /[\u1200-\u137F]/.test(payload.content)
+          ? "am-ET"
+          : "en-US";
+        window.speechSynthesis.speak(utter);
+        return;
+      }
+      if (type === "regenerate") {
+        const idx = messages.findIndex((m) => m === payload);
+        const userMsg = [...messages.slice(0, idx)]
+          .reverse()
+          .find((m) => m.role === "user");
+        if (userMsg)
+          doSend(userMsg.content, {
+            regenerate: true,
+            replaceCount: messages.length - idx,
+          });
+        return;
+      }
+      if (type === "feedback") {
+        const { msg, value } = payload;
+        setMessages((prev) =>
+          prev.map((m) => (m === msg ? { ...m, feedback: value } : m)),
+        );
+        chatbotAPI
+          .rateMessage({
+            sessionId: msg.sessionId,
+            index: messages.indexOf(msg),
+            feedback: value,
+          })
+          .catch(() => {});
+      }
+    },
+    [messages, doSend],
+  );
+
+  // ─── Voice input (Web Speech API) ──────────────────────────
+  const toggleVoice = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "system",
+          content: "Voice input is not supported in this browser",
+          timestamp: new Date(),
+        },
+      ]);
+      return;
+    }
+    if (listening) {
+      recogRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const recog = new SR();
+    recog.lang = /[\u1200-\u137F]/.test(input) ? "am-ET" : "en-US";
+    recog.interimResults = false;
+    recog.maxAlternatives = 1;
+    recog.onresult = (e) => {
+      const said = e.results[0][0].transcript;
+      setInput((prev) => (prev ? `${prev} ${said}` : said));
+    };
+    recog.onend = () => setListening(false);
+    recog.onerror = () => setListening(false);
+    recogRef.current = recog;
+    recog.start();
+    setListening(true);
+  };
+
+  // ─── Clear ─────────────────────────────────────────────────
   const clearChat = async () => {
     await chatbotAPI.clearSession().catch(() => {});
     setMessages([
-      {
-        role: "system",
-        content: "Chat cleared",
-        timestamp: new Date(),
-      },
+      { role: "system", content: "Chat cleared", timestamp: new Date() },
       {
         role: "assistant",
         content:
@@ -671,507 +513,204 @@ export default function ChatbotWidget() {
         timestamp: new Date(),
       },
     ]);
+    setFollowUps([]);
+    setSessions(null);
   };
 
+  // ─── Sessions manager ──────────────────────────────────────
+  const loadSessions = useCallback(() => {
+    chatbotAPI
+      .getSessions()
+      .then((res) => setSessions(res.data.sessions || []))
+      .catch(() => setSessions([]));
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "sessions" && !sessions) loadSessions();
+  }, [activeTab, sessions, loadSessions]);
+
+  const switchSession = async (sessionId) => {
+    try {
+      await chatbotAPI.switchSession(sessionId);
+      setActiveTab("chat");
+      setSessionLoaded(false);
+      setMessages([]);
+      // force reload via a nudge: toggle flag through timeout
+      setTimeout(
+        () =>
+          chatbotAPI.getHistory().then((res) => {
+            const msgs = (res.data.messages || []).map((m) => ({
+              ...m,
+              timestamp: m.timestamp || new Date(),
+            }));
+            setMessages(msgs.length ? msgs : []);
+            setSessionLoaded(true);
+          }),
+        0,
+      );
+    } catch {
+      /* silent */
+    }
+  };
+
+  // ─── Role-aware quick actions ──────────────────────────────
+  const isAdmin = ["admin", "superadmin"].includes(user?.role);
   const quickActions = [
     {
-      label: "System overview",
-      icon: <FiHome size={14} />,
-      msg: "Give me an overview of the Addis MESOB system and its main features",
+      label: "My team this week",
+      icon: <FiUsers size={13} />,
+      msg: "How has my team performed this week? Give me numbers and one recommendation.",
     },
     {
-      label: "Daily Report help",
-      icon: <FiFileText size={14} />,
-      msg: "How do I fill out a Daily Report? Walk me through step by step.",
+      label: "Daily report help",
+      icon: <FiFileText size={13} />,
+      msg: "How do I fill out a Daily Report? Step by step.",
     },
     {
-      label: "Evaluation guide",
-      icon: <FiStar size={14} />,
-      msg: "Explain the 5 evaluation criteria and how scoring works",
+      label: "Evaluation criteria",
+      icon: <FiStar size={13} />,
+      msg: "Explain the 5 evaluation criteria and how scoring works.",
     },
     {
-      label: "Forum Report",
-      icon: <FiUsers size={14} />,
-      msg: "What is a Peer Forum Report and how do I create one?",
+      label: "Find a service",
+      icon: <FiSearch size={13} />,
+      msg: "A citizen needs a birth certificate for their child. Which services apply and where do they go?",
     },
-    {
-      label: "Document Vault",
-      icon: <FiFolder size={14} />,
-      msg: "How do I use the CRRSA Document Vault to upload and find documents?",
-    },
-    {
-      label: "My role access",
-      icon: <FiKey size={14} />,
-      msg: `What features can I access as a ${user?.role || "user"}?`,
-    },
+    ...(isAdmin
+      ? [
+          {
+            label: "System overview",
+            icon: <FiHome size={13} />,
+            msg: "Give me an executive overview of system activity right now.",
+          },
+          {
+            label: "Vault search tips",
+            icon: <FiFolder size={13} />,
+            msg: "How does the Document Vault search work, and what metadata does AI extract?",
+          },
+        ]
+      : []),
   ];
 
-  // ─── Helper: extract a human-readable error message from an Axios error ──
-  const getToolErrorMessage = (err, action) => {
-    const code = err?.response?.data?.code;
-    const serverMsg = err?.response?.data?.message;
-    const status = err?.response?.status;
-
-    if (code === "AI_AUTH_ERROR" || code === "AI_NOT_CONFIGURED") {
-      return "The AI service is misconfigured on the server (invalid API key). Contact your system administrator.";
-    }
-    if (code === "AI_RATE_LIMIT" || status === 429) {
-      return "The AI service is temporarily busy. Wait a moment and try again.";
-    }
-    if (code === "AI_MODEL_NOT_FOUND" || status === 503) {
-      return (
-        serverMsg ||
-        "AI service unavailable. Contact your system administrator."
-      );
-    }
-    if (status === 401 || status === 403) {
-      return "Authentication error. Please refresh the page and log in again.";
-    }
-    return serverMsg || `${action} failed. Please try again.`;
-  };
-
-  // ─── Tool: Complaint Categorizer ────────────────────────────
-  const handleComplaint = async () => {
+  // ─── Tools tab (unchanged endpoints) ───────────────────────
+  const handleTool = async () => {
     if (!toolInput.trim()) return;
     setToolLoading(true);
     setToolResult(null);
     try {
-      const res = await aiAPI.categorizeComplaint(toolInput);
-      setToolResult({ type: "complaint", data: res.data });
+      let data;
+      if (toolMode === "complaint")
+        data = (await aiAPI.categorizeComplaint(toolInput)).data;
+      else if (toolMode === "translate")
+        data = (await aiAPI.translate(toolInput, translateTarget)).data
+          .translation;
+      else data = (await aiAPI.getServiceRecommendations(toolInput)).data;
+      setToolResult({ type: toolMode, data });
     } catch (err) {
-      setToolResult({
-        type: "error",
-        data: getToolErrorMessage(err, "Complaint analysis"),
-      });
+      setToolResult({ type: "error", data: getAIErrorMessage(err, "Tool") });
     } finally {
       setToolLoading(false);
     }
   };
 
-  // ─── Tool: Translation ───────────────────────────────────────
-  const handleTranslate = async () => {
-    if (!toolInput.trim()) return;
-    setToolLoading(true);
-    setToolResult(null);
-    try {
-      const res = await aiAPI.translate(toolInput, translateTarget);
-      setToolResult({ type: "translation", data: res.data.translation });
-    } catch (err) {
-      setToolResult({
-        type: "error",
-        data: getToolErrorMessage(err, "Translation"),
-      });
-    } finally {
-      setToolLoading(false);
-    }
-  };
-
-  // ─── Tool: Service Search ────────────────────────────────────
-  const handleServiceSearch = async () => {
-    if (!toolInput.trim()) return;
-    setToolLoading(true);
-    setToolResult(null);
-    try {
-      const res = await aiAPI.getServiceRecommendations(toolInput);
-      setToolResult({ type: "services", data: res.data });
-    } catch (err) {
-      setToolResult({
-        type: "error",
-        data: getToolErrorMessage(err, "Service search"),
-      });
-    } finally {
-      setToolLoading(false);
-    }
-  };
-
-  const renderToolResult = () => {
-    if (!toolResult) return null;
-    const { type, data } = toolResult;
-
-    if (type === "error")
-      return (
-        <div
-          style={{
-            background: "#FEF2F2",
-            border: "1px solid #FECACA",
-            borderRadius: "8px",
-            padding: "12px",
-            fontSize: "13px",
-            color: "#B91C1C",
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "8px",
-          }}
-        >
-          <FiAlertCircle
-            size={16}
-            style={{ flexShrink: 0, marginTop: "1px" }}
-          />
-          <span>{data}</span>
-        </div>
-      );
-
-    if (type === "translation")
-      return (
-        <div
-          style={{
-            background: "#F0FDF4",
-            border: "1px solid #86EFAC",
-            borderRadius: "8px",
-            padding: "12px",
-          }}
-        >
-          <div
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              color: "#15803D",
-              marginBottom: "6px",
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-            }}
-          >
-            <FiCheckCircle size={14} />
-            Translation
-          </div>
-          <p
-            style={{
-              fontSize: "14px",
-              color: "#1E293B",
-              margin: 0,
-              lineHeight: 1.6,
-            }}
-          >
-            {data}
-          </p>
-          <button
-            onClick={() => navigator.clipboard?.writeText(data)}
-            style={{
-              marginTop: "8px",
-              background: "none",
-              border: "1px solid #86EFAC",
-              borderRadius: "6px",
-              padding: "3px 10px",
-              fontSize: "11px",
-              color: "#15803D",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-            }}
-          >
-            <FiCopy size={12} />
-            Copy
-          </button>
-        </div>
-      );
-
-    if (type === "complaint")
-      return (
-        <div
-          style={{
-            background: "#F8FAFC",
-            border: "1px solid #E2E8F0",
-            borderRadius: "8px",
-            padding: "12px",
-            fontSize: "13px",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              gap: "8px",
-              marginBottom: "10px",
-              flexWrap: "wrap",
-            }}
-          >
-            <span
-              style={{
-                background:
-                  data.severity === "high"
-                    ? "#FEE2E2"
-                    : data.severity === "medium"
-                      ? "#FEF9C3"
-                      : "#F0FDF4",
-                color:
-                  data.severity === "high"
-                    ? "#B91C1C"
-                    : data.severity === "medium"
-                      ? "#854D0E"
-                      : "#15803D",
-                padding: "2px 10px",
-                borderRadius: "99px",
-                fontSize: "11px",
-                fontWeight: 600,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              <FiAlertCircle size={12} />
-              {data.severity?.toUpperCase()} SEVERITY
-            </span>
-            <span
-              style={{
-                background: "#EFF6FF",
-                color: "#1D4ED8",
-                padding: "2px 10px",
-                borderRadius: "99px",
-                fontSize: "11px",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              <FiInfo size={12} />
-              {data.category?.replace(/_/g, " ")}
-            </span>
-            {data.department && (
-              <span
-                style={{
-                  background: "#F5F3FF",
-                  color: "#7C3AED",
-                  padding: "2px 10px",
-                  borderRadius: "99px",
-                  fontSize: "11px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                }}
-              >
-                <FiBriefcase size={12} />
-                {data.department}
-              </span>
-            )}
-          </div>
-          <div style={{ marginBottom: "8px" }}>
-            <div
-              style={{
-                fontWeight: 600,
-                color: "#0F172A",
-                marginBottom: "3px",
-                fontSize: "12px",
-                display: "flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              <FiMessageSquare size={14} />
-              Suggested Response:
-            </div>
-            <p style={{ margin: 0, color: "#475569", lineHeight: 1.5 }}>
-              {data.suggestedResponse}
-            </p>
-          </div>
-          <div style={{ marginBottom: "8px" }}>
-            <div
-              style={{
-                fontWeight: 600,
-                color: "#0F172A",
-                marginBottom: "3px",
-                fontSize: "12px",
-                display: "flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              <FiCheckCircle size={14} />
-              Action Required:
-            </div>
-            <p style={{ margin: 0, color: "#475569" }}>{data.actionRequired}</p>
-          </div>
-          <div
-            style={{
-              fontSize: "11px",
-              color: "#94A3B8",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-            }}
-          >
-            <FiClock size={12} />
-            Est. resolution: {data.estimatedResolutionDays} day(s)
-          </div>
-          <button
-            onClick={() =>
-              navigator.clipboard?.writeText(data.suggestedResponse)
-            }
-            style={{
-              marginTop: "8px",
-              background: "none",
-              border: "1px solid #CBD5E1",
-              borderRadius: "6px",
-              padding: "3px 10px",
-              fontSize: "11px",
-              color: "#475569",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-            }}
-          >
-            <FiCopy size={12} />
-            Copy Response
-          </button>
-        </div>
-      );
-
-    if (type === "services")
-      return (
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {data.summary && (
-            <p
-              style={{
-                fontSize: "13px",
-                color: "#475569",
-                margin: 0,
-                fontStyle: "italic",
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "6px",
-              }}
-            >
-              <FiInfo size={14} style={{ flexShrink: 0, marginTop: "1px" }} />
-              {data.summary}
-            </p>
-          )}
-          {(data.recommendations || []).map((rec, i) => (
-            <div
-              key={i}
-              style={{
-                background: "#fff",
-                border: "1px solid #E2E8F0",
-                borderRadius: "8px",
-                padding: "10px 12px",
-              }}
-            >
-              <div
-                style={{
-                  fontWeight: 600,
-                  fontSize: "13px",
-                  color: "#0F172A",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                <FiBriefcase size={14} color="#2563EB" />
-                {rec.serviceName}
-              </div>
-              <div
-                style={{ fontSize: "11px", color: "#64748B", margin: "2px 0" }}
-              >
-                <FiUser size={12} style={{ marginRight: "4px" }} />
-                {rec.department}
-              </div>
-              <div style={{ fontSize: "12px", color: "#475569" }}>
-                {rec.reason}
-              </div>
-            </div>
-          ))}
-        </div>
-      );
-  };
-
-  // ✅ FIX: Same size as FAB button - Only keep the variables we actually use
-  const buttonSize = 48;
-  const iconSize = 20;
+  const buttonSize = 52;
 
   return (
     <>
-      {/* ─── Floating button - SAME SIZE AS FAB ─── */}
-      <button
+      {/* ═══ 3D Orb launcher ═══ */}
+      <div
         onClick={() => setIsOpen((o) => !o)}
+        role="button"
         aria-label="Open MESOB Assistant"
-        className="chatbot-toggle"
         style={{
           position: "fixed",
           bottom: "clamp(80px, 12vh, 100px)",
           right: "clamp(12px, 2vw, 20px)",
           width: buttonSize,
           height: buttonSize,
-          minWidth: buttonSize,
-          minHeight: buttonSize,
-          borderRadius: "50%",
-          background: "linear-gradient(135deg, #2563EB, #1D4ED8)",
-          color: "#fff",
-          border: "none",
-          cursor: "pointer",
-          boxShadow: "0 4px 16px rgba(37,99,235,0.45)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          fontSize: iconSize,
           zIndex: 1000,
-          transition: "transform 0.2s, box-shadow 0.2s",
-          padding: 0,
-          lineHeight: 1,
+          transition: "transform 0.25s cubic-bezier(0.34,1.56,0.64,1)",
+          transform: isOpen ? "scale(0.92)" : "scale(1)",
         }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.transform = "scale(1.1)";
-          e.currentTarget.style.boxShadow = "0 6px 24px rgba(37,99,235,0.55)";
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.transform = "scale(1)";
-          e.currentTarget.style.boxShadow = "0 4px 16px rgba(37,99,235,0.45)";
-        }}
+        onMouseEnter={(e) =>
+          (e.currentTarget.style.transform = isOpen
+            ? "scale(0.92)"
+            : "scale(1.12)")
+        }
+        onMouseLeave={(e) =>
+          (e.currentTarget.style.transform = isOpen
+            ? "scale(0.92)"
+            : "scale(1)")
+        }
       >
-        {isOpen ? <FiX size={iconSize} /> : <FiMessageSquare size={iconSize} />}
-        {unreadCount > 0 && !isOpen && (
+        <AIOrb
+          size={buttonSize}
+          loading={isLoading && !isOpen}
+          unread={unreadCount}
+        />
+        {isOpen && (
           <div
             style={{
               position: "absolute",
-              top: -2,
-              right: -2,
-              background: "#EF4444",
-              color: "#fff",
-              borderRadius: "50%",
-              width: 18,
-              height: 18,
-              fontSize: 10,
-              fontWeight: 700,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              border: "2px solid #fff",
+              inset: 0,
+              display: "grid",
+              placeItems: "center",
+              color: C.dark,
+              fontSize: 22,
+              pointerEvents: "none",
             }}
           >
-            {unreadCount}
+            <FiX />
           </div>
         )}
-      </button>
+      </div>
 
-      {/* ─── Chat panel ─── */}
+      {/* ═══ Panel ═══ */}
       {isOpen && (
         <div
+          className="chatbot-panel"
           style={{
             position: "fixed",
             bottom: "clamp(92px, 14vh, 120px)",
             right: "clamp(12px, 2vw, 20px)",
-            width: "420px",
-            maxWidth: "calc(100vw - 48px)",
-            height: "560px",
-            maxHeight: "calc(100vh - 140px)",
-            background: "#fff",
-            borderRadius: "20px",
-            boxShadow: "0 8px 48px rgba(0,0,0,0.18)",
+            width: 420,
+            maxWidth: "calc(100vw - 24px)",
+            height: 580,
+            maxHeight: "calc(100vh - 130px)",
+            ...glass,
+            borderRadius: 22,
+            boxShadow:
+              "0 24px 80px rgba(13,26,94,0.28), 0 0 0 1px rgba(255,255,255,0.4) inset",
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",
             zIndex: 1001,
-            border: "1px solid #E2E8F0",
+            animation: "panelIn 0.35s cubic-bezier(0.34,1.4,0.64,1)",
           }}
         >
-          {/* ─── Header ─── */}
+          {/* Header */}
           <div
             style={{
-              background: "linear-gradient(135deg, #2563EB, #1D4ED8)",
-              padding: "14px 16px",
+              background: `linear-gradient(135deg, ${C.primary}, ${C.dark})`,
+              padding: "14px 16px 10px",
               color: "#fff",
               flexShrink: 0,
+              position: "relative",
+              overflow: "hidden",
             }}
           >
+            <div
+              style={{
+                position: "absolute",
+                top: -40,
+                right: -30,
+                width: 130,
+                height: 130,
+                borderRadius: "50%",
+                background: `radial-gradient(circle, ${C.gold}33, transparent 70%)`,
+                pointerEvents: "none",
+              }}
+            />
             <div
               style={{
                 display: "flex",
@@ -1179,147 +718,178 @@ export default function ChatbotWidget() {
                 justifyContent: "space-between",
               }}
             >
-              <div
-                style={{ display: "flex", alignItems: "center", gap: "10px" }}
-              >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <div
                   style={{
-                    width: 36,
-                    height: 36,
-                    background: "rgba(255,255,255,0.2)",
+                    width: 38,
+                    height: 38,
                     borderRadius: "50%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: 18,
-                    color: "#fff",
+                    background: `linear-gradient(135deg, ${C.gold}, ${C.goldLight})`,
+                    display: "grid",
+                    placeItems: "center",
+                    color: C.dark,
+                    boxShadow: `0 0 16px ${C.gold}88`,
                   }}
                 >
                   <FiMessageSquare size={18} />
                 </div>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: "14px" }}>
+                  <div style={{ fontWeight: 800, fontSize: 14.5 }}>
                     MESOB Assistant
                   </div>
-                  <div style={{ fontSize: "11px", opacity: 0.8 }}>
-                    <FiGlobe size={11} style={{ marginRight: "4px" }} />
-                    AI-powered · Amharic & English
+                  <div
+                    style={{
+                      fontSize: 11,
+                      opacity: 0.85,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        background: "#4ADE80",
+                        display: "inline-block",
+                        boxShadow: "0 0 6px #4ADE80",
+                      }}
+                    />
+                    Live data connected · አማርኛ & English
                   </div>
                 </div>
               </div>
-              <div style={{ display: "flex", gap: "6px" }}>
-                <button
-                  onClick={clearChat}
-                  title="Clear chat"
-                  style={{
-                    background: "rgba(255,255,255,0.15)",
-                    border: "none",
-                    borderRadius: "6px",
-                    color: "#fff",
-                    padding: "4px 8px",
-                    cursor: "pointer",
-                    fontSize: "11px",
-                  }}
-                >
-                  Clear
-                </button>
-              </div>
+              <button
+                onClick={clearChat}
+                title="Clear chat"
+                style={{
+                  background: "rgba(255,255,255,0.18)",
+                  border: "none",
+                  borderRadius: 8,
+                  color: "#fff",
+                  padding: "5px 10px",
+                  cursor: "pointer",
+                  fontSize: 11,
+                  fontFamily: F.sans,
+                }}
+              >
+                Clear
+              </button>
             </div>
 
             {/* Tabs */}
             <div
               style={{
                 display: "flex",
-                gap: "4px",
-                marginTop: "10px",
-                background: "rgba(255,255,255,0.15)",
-                borderRadius: "10px",
-                padding: "3px",
+                gap: 4,
+                marginTop: 10,
+                background: "rgba(255,255,255,0.12)",
+                borderRadius: 10,
+                padding: 3,
               }}
             >
-              <TabBtn
-                label="Chat"
-                icon={<FiMessageSquare size={14} />}
-                active={activeTab === "chat"}
-                onClick={() => setActiveTab("chat")}
-              />
-              <TabBtn
-                label="Tools"
-                icon={<FiTool size={14} />}
-                active={activeTab === "tools"}
-                onClick={() => setActiveTab("tools")}
-              />
-              <TabBtn
-                label="Help"
-                icon={<FiHelpCircle size={14} />}
-                active={activeTab === "help"}
-                onClick={() => setActiveTab("help")}
-              />
+              {[
+                {
+                  key: "chat",
+                  label: "Chat",
+                  icon: <FiMessageSquare size={13} />,
+                },
+                { key: "tools", label: "Tools", icon: <FiTool size={13} /> },
+                {
+                  key: "sessions",
+                  label: "Sessions",
+                  icon: <FiList size={13} />,
+                },
+                {
+                  key: "help",
+                  label: "Help",
+                  icon: <FiHelpCircle size={13} />,
+                },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  onClick={() => setActiveTab(t.key)}
+                  style={{
+                    flex: 1,
+                    padding: "6px 4px",
+                    background:
+                      activeTab === t.key
+                        ? "rgba(255,255,255,0.28)"
+                        : "transparent",
+                    color:
+                      activeTab === t.key ? "#fff" : "rgba(255,255,255,0.75)",
+                    border: "none",
+                    borderRadius: 8,
+                    fontSize: 11,
+                    fontWeight: activeTab === t.key ? 700 : 400,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 3,
+                    fontFamily: F.sans,
+                    transition: "all 0.2s",
+                  }}
+                >
+                  {t.icon} {t.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* ─── CHAT TAB ─── */}
+          {/* ─── CHAT ─── */}
           {activeTab === "chat" && (
             <>
-              <div
-                style={{
-                  flex: 1,
-                  overflowY: "auto",
-                  padding: "12px",
-                  background: "#F8FAFC",
-                }}
-              >
+              <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
                 {messages.map((msg, i) => (
-                  <ChatMessage key={i} msg={msg} />
+                  <ChatMessage
+                    key={i}
+                    msg={msg}
+                    onAction={handleAction}
+                    isLast={i === messages.length - 1 && !isLoading}
+                  />
                 ))}
                 {isLoading && (
                   <div
                     style={{
                       display: "flex",
-                      alignItems: "flex-start",
-                      gap: "6px",
-                      marginBottom: "8px",
+                      gap: 8,
+                      marginBottom: 8,
+                      alignItems: "center",
                     }}
                   >
                     <div
                       style={{
-                        width: 26,
-                        height: 26,
-                        background: "#2563EB",
+                        width: 28,
+                        height: 28,
                         borderRadius: "50%",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 13,
+                        background: `linear-gradient(135deg, ${C.primary}, ${C.light})`,
+                        display: "grid",
+                        placeItems: "center",
                         color: "#fff",
-                        marginTop: "2px",
                       }}
                     >
-                      <FiMessageSquare size={14} />
+                      <FiMessageSquare size={13} />
                     </div>
                     <div
                       style={{
-                        background: "#F1F5F9",
-                        padding: "10px 14px",
-                        borderRadius: "18px 18px 18px 4px",
+                        ...glass,
+                        borderRadius: "4px 18px 18px 18px",
+                        padding: "10px 16px",
+                        border: `1px solid ${C.border}`,
                       }}
                     >
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: "4px",
-                          alignItems: "center",
-                        }}
-                      >
+                      <div style={{ display: "flex", gap: 4 }}>
                         {[0, 1, 2].map((i) => (
                           <div
                             key={i}
                             style={{
                               width: 6,
                               height: 6,
-                              background: "#94A3B8",
+                              background: C.primary,
                               borderRadius: "50%",
-                              animation: `bounce 1.2s ${i * 0.2}s ease-in-out infinite`,
+                              animation: `orbBounce 1.2s ${i * 0.15}s ease-in-out infinite`,
                             }}
                           />
                         ))}
@@ -1330,196 +900,208 @@ export default function ChatbotWidget() {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Quick actions */}
-              {messages.length <= 1 && (
+              {/* Follow-ups / quick actions */}
+              {(followUps.length > 0 || messages.length <= 1) && (
                 <div
                   style={{
-                    padding: "8px 12px",
-                    borderTop: "1px solid #E2E8F0",
+                    padding: "6px 10px",
                     display: "flex",
                     flexWrap: "wrap",
-                    gap: "6px",
-                    background: "#fff",
+                    gap: 6,
                     flexShrink: 0,
+                    borderTop: `1px solid ${C.border}66`,
                   }}
                 >
-                  {quickActions.map((a, i) => (
-                    <QuickChip
-                      key={i}
-                      label={a.label}
-                      icon={a.icon}
-                      onClick={() => sendMessage(a.msg)}
-                    />
-                  ))}
+                  {(followUps.length
+                    ? followUps
+                    : quickActions.map((q) => q.msg)
+                  ).length > 0 &&
+                    (followUps.length ? followUps : quickActions).map((f, i) =>
+                      typeof f === "string" ? (
+                        <QuickChip
+                          key={i}
+                          label={f.length > 34 ? `${f.slice(0, 34)}…` : f}
+                          icon={<FiInfo size={12} />}
+                          onClick={() => doSend(f)}
+                        />
+                      ) : (
+                        <QuickChip
+                          key={i}
+                          label={f.label}
+                          icon={f.icon}
+                          onClick={() => doSend(f.msg)}
+                        />
+                      ),
+                    )}
                 </div>
               )}
 
               {/* Input */}
               <div
                 style={{
-                  padding: "10px 12px",
-                  borderTop: "1px solid #E2E8F0",
+                  padding: "8px 10px 10px",
                   display: "flex",
-                  gap: "8px",
-                  background: "#fff",
+                  gap: 6,
+                  alignItems: "flex-end",
                   flexShrink: 0,
                 }}
               >
+                <button
+                  onClick={toggleVoice}
+                  title="Voice input"
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 12,
+                    border: `1px solid ${C.border}`,
+                    background: listening ? "#FEE2E2" : "#fff",
+                    color: listening ? "#DC2626" : C.primary,
+                    cursor: "pointer",
+                    display: "grid",
+                    placeItems: "center",
+                    animation: listening ? "orbPulse 1.2s infinite" : "none",
+                  }}
+                >
+                  {listening ? <FiMicOff size={16} /> : <FiMic size={16} />}
+                </button>
                 <textarea
                   ref={inputRef}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="Ask anything... / ማንኛውንም ጥያቄ ይጠይቁ..."
-                  rows={2}
+                  placeholder={
+                    listening
+                      ? "Listening… ይሰማል…"
+                      : "Ask anything… / ማንኛውንም ጥያቄ ይጠይቁ…"
+                  }
+                  rows={1}
                   disabled={isLoading}
                   style={{
                     flex: 1,
-                    border: "1px solid #CBD5E1",
-                    borderRadius: "10px",
-                    padding: "8px 12px",
-                    fontSize: "13px",
+                    border: `1.5px solid ${C.border}`,
+                    borderRadius: 12,
+                    padding: "9px 12px",
+                    fontSize: 13,
                     resize: "none",
                     outline: "none",
-                    fontFamily: "inherit",
-                    lineHeight: 1.4,
+                    fontFamily: F.sans,
+                    maxHeight: 90,
+                    background: "#fff",
                   }}
                 />
                 <button
-                  onClick={() => sendMessage()}
+                  onClick={() => doSend()}
                   disabled={isLoading || !input.trim()}
                   style={{
-                    background:
-                      input.trim() && !isLoading ? "#2563EB" : "#CBD5E1",
-                    color: "#fff",
+                    width: 38,
+                    height: 38,
+                    borderRadius: 12,
                     border: "none",
-                    borderRadius: "10px",
-                    padding: "0 14px",
-                    cursor: input.trim() && !isLoading ? "pointer" : "default",
-                    fontSize: "18px",
-                    transition: "background 0.2s",
-                    flexShrink: 0,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
+                    background:
+                      input.trim() && !isLoading
+                        ? `linear-gradient(135deg, ${C.primary}, ${C.light})`
+                        : C.border,
+                    color: "#fff",
+                    cursor: "pointer",
+                    display: "grid",
+                    placeItems: "center",
+                    boxShadow:
+                      input.trim() && !isLoading
+                        ? `0 3px 12px ${C.primary}55`
+                        : "none",
+                    transition: "all 0.2s",
                   }}
                 >
-                  <FiSend size={18} />
+                  <FiSend size={16} />
                 </button>
               </div>
             </>
           )}
 
-          {/* ─── TOOLS TAB ─── */}
+          {/* ─── TOOLS ─── */}
           {activeTab === "tools" && (
             <div
               style={{
                 flex: 1,
                 overflowY: "auto",
-                padding: "14px",
+                padding: 14,
                 display: "flex",
                 flexDirection: "column",
-                gap: "12px",
+                gap: 12,
               }}
             >
-              {/* Tool selector */}
-              <div style={{ display: "flex", gap: "6px" }}>
+              <div style={{ display: "flex", gap: 6 }}>
                 {[
                   {
                     key: "complaint",
-                    icon: <FiAlertCircle size={16} />,
+                    icon: <FiAlertCircle size={15} />,
                     label: "Complaint",
                   },
                   {
                     key: "translate",
-                    icon: <FiGlobe size={16} />,
+                    icon: <FiGlobe size={15} />,
                     label: "Translate",
                   },
                   {
                     key: "services",
-                    icon: <FiSearch size={16} />,
+                    icon: <FiSearch size={15} />,
                     label: "Find Service",
                   },
                 ].map((t) => (
-                  <ToolBtn
+                  <button
                     key={t.key}
-                    label={t.label}
-                    icon={t.icon}
-                    active={toolMode === t.key}
                     onClick={() => {
                       setToolMode(t.key);
                       setToolInput("");
                       setToolResult(null);
                     }}
-                  />
+                    style={{
+                      flex: 1,
+                      padding: 8,
+                      background: toolMode === t.key ? C.primary : "#fff",
+                      color: toolMode === t.key ? "#fff" : C.muted,
+                      border: `1px solid ${toolMode === t.key ? C.primary : C.border}`,
+                      borderRadius: 10,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 3,
+                      fontFamily: F.sans,
+                      transition: "all 0.2s",
+                    }}
+                  >
+                    {t.icon}
+                    {t.label}
+                  </button>
                 ))}
               </div>
 
-              {!toolMode && (
-                <div
-                  style={{
-                    textAlign: "center",
-                    color: "#94A3B8",
-                    padding: "20px 0",
-                  }}
-                >
-                  <div style={{ fontSize: "32px", marginBottom: "8px" }}>
-                    <FiTool
-                      size={32}
-                      color="#94A3B8"
-                      style={{ display: "block", margin: "0 auto" }}
-                    />
-                  </div>
-                  <p style={{ fontSize: "13px", margin: 0 }}>
-                    Select a tool above
-                  </p>
-                </div>
-              )}
-
               {toolMode === "translate" && (
-                <div style={{ display: "flex", gap: "6px" }}>
-                  <button
-                    onClick={() => setTranslateTarget("am")}
-                    style={{
-                      flex: 1,
-                      padding: "6px",
-                      background:
-                        translateTarget === "am" ? "#2563EB" : "#F1F5F9",
-                      color: translateTarget === "am" ? "#fff" : "#475569",
-                      border: "none",
-                      borderRadius: "8px",
-                      fontSize: "12px",
-                      cursor: "pointer",
-                      fontWeight: 600,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <FiGlobe size={14} style={{ marginRight: "4px" }} />→
-                    Amharic
-                  </button>
-                  <button
-                    onClick={() => setTranslateTarget("en")}
-                    style={{
-                      flex: 1,
-                      padding: "6px",
-                      background:
-                        translateTarget === "en" ? "#2563EB" : "#F1F5F9",
-                      color: translateTarget === "en" ? "#fff" : "#475569",
-                      border: "none",
-                      borderRadius: "8px",
-                      fontSize: "12px",
-                      cursor: "pointer",
-                      fontWeight: 600,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <FiGlobe size={14} style={{ marginRight: "4px" }} />→
-                    English
-                  </button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {["am", "en"].map((lang) => (
+                    <button
+                      key={lang}
+                      onClick={() => setTranslateTarget(lang)}
+                      style={{
+                        flex: 1,
+                        padding: 6,
+                        background:
+                          translateTarget === lang ? C.primary : "#fff",
+                        color: translateTarget === lang ? "#fff" : C.muted,
+                        border: `1px solid ${C.border}`,
+                        borderRadius: 8,
+                        fontSize: 12,
+                        cursor: "pointer",
+                        fontWeight: 600,
+                        fontFamily: F.sans,
+                      }}
+                    >
+                      → {lang === "am" ? "Amharic አማርኛ" : "English"}
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -1530,183 +1112,399 @@ export default function ChatbotWidget() {
                     onChange={(e) => setToolInput(e.target.value)}
                     placeholder={
                       toolMode === "complaint"
-                        ? "Paste citizen complaint here..."
+                        ? "Paste citizen complaint here…"
                         : toolMode === "translate"
-                          ? "Enter text to translate..."
-                          : "Describe what the citizen needs..."
+                          ? "Enter text to translate…"
+                          : "Describe what the citizen needs…"
                     }
                     rows={4}
                     style={{
-                      border: "1px solid #CBD5E1",
-                      borderRadius: "10px",
-                      padding: "10px 12px",
-                      fontSize: "13px",
+                      border: `1.5px solid ${C.border}`,
+                      borderRadius: 10,
+                      padding: 10,
+                      fontSize: 13,
                       resize: "none",
                       outline: "none",
-                      fontFamily: "inherit",
-                      lineHeight: 1.4,
+                      fontFamily: F.sans,
                     }}
                   />
                   <button
-                    onClick={
-                      toolMode === "complaint"
-                        ? handleComplaint
-                        : toolMode === "translate"
-                          ? handleTranslate
-                          : handleServiceSearch
-                    }
+                    onClick={handleTool}
                     disabled={toolLoading || !toolInput.trim()}
                     style={{
                       background:
-                        toolLoading || !toolInput.trim()
-                          ? "#93C5FD"
-                          : "#2563EB",
+                        toolLoading || !toolInput.trim() ? C.border : C.primary,
                       color: "#fff",
                       border: "none",
-                      borderRadius: "10px",
-                      padding: "10px",
-                      fontSize: "13px",
-                      fontWeight: 600,
-                      cursor:
-                        toolLoading || !toolInput.trim()
-                          ? "default"
-                          : "pointer",
+                      borderRadius: 10,
+                      padding: 10,
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      fontFamily: F.sans,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      gap: "6px",
+                      gap: 6,
                     }}
                   >
-                    {toolLoading ? (
-                      <>
-                        <FiLoader
-                          size={16}
-                          style={{ animation: "spin 1s linear infinite" }}
-                        />
-                        Processing…
-                      </>
-                    ) : toolMode === "complaint" ? (
-                      <>
-                        <FiAlertCircle size={16} />
-                        Analyze Complaint
-                      </>
-                    ) : toolMode === "translate" ? (
-                      <>
-                        <FiGlobe size={16} />
-                        Translate
-                      </>
-                    ) : (
-                      <>
-                        <FiSearch size={16} />
-                        Find Services
-                      </>
-                    )}
+                    {toolMode === "complaint"
+                      ? "Analyze Complaint"
+                      : toolMode === "translate"
+                        ? "Translate"
+                        : "Find Services"}
                   </button>
-                  {toolResult && renderToolResult()}
+
+                  {toolResult && toolResult.type === "error" && (
+                    <div
+                      style={{
+                        background: "#FEF2F2",
+                        border: "1px solid #FECACA",
+                        borderRadius: 8,
+                        padding: 12,
+                        fontSize: 12.5,
+                        color: "#B91C1C",
+                      }}
+                    >
+                      {toolResult.data}
+                    </div>
+                  )}
+                  {toolResult?.type === "translation" && (
+                    <div
+                      style={{
+                        background: "#F0FDF4",
+                        border: "1px solid #86EFAC",
+                        borderRadius: 8,
+                        padding: 12,
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "#15803D",
+                          marginBottom: 6,
+                        }}
+                      >
+                        ✓ Translation
+                      </div>
+                      <p style={{ fontSize: 14, margin: 0, lineHeight: 1.6 }}>
+                        {toolResult.data}
+                      </p>
+                      <button
+                        onClick={() =>
+                          navigator.clipboard?.writeText(toolResult.data)
+                        }
+                        style={{
+                          marginTop: 8,
+                          background: "none",
+                          border: "1px solid #86EFAC",
+                          borderRadius: 6,
+                          padding: "3px 10px",
+                          fontSize: 11,
+                          color: "#15803D",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <FiCopy size={11} /> Copy
+                      </button>
+                    </div>
+                  )}
+                  {toolResult?.type === "complaint" && (
+                    <div
+                      style={{
+                        background: "#fff",
+                        border: `1px solid ${C.border}`,
+                        borderRadius: 8,
+                        padding: 12,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: 6,
+                          marginBottom: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span
+                          style={{
+                            background:
+                              toolResult.data.severity === "high"
+                                ? "#FEE2E2"
+                                : toolResult.data.severity === "medium"
+                                  ? "#FEF9C3"
+                                  : "#F0FDF4",
+                            color:
+                              toolResult.data.severity === "high"
+                                ? "#B91C1C"
+                                : toolResult.data.severity === "medium"
+                                  ? "#854D0E"
+                                  : "#15803D",
+                            padding: "2px 10px",
+                            borderRadius: 99,
+                            fontSize: 11,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {toolResult.data.severity?.toUpperCase()}
+                        </span>
+                        <span
+                          style={{
+                            background: C.bg,
+                            color: C.primary,
+                            padding: "2px 10px",
+                            borderRadius: 99,
+                            fontSize: 11,
+                          }}
+                        >
+                          {toolResult.data.category?.replace(/_/g, " ")}
+                        </span>
+                      </div>
+                      <p
+                        style={{
+                          color: C.muted,
+                          lineHeight: 1.5,
+                          margin: "0 0 6px",
+                        }}
+                      >
+                        {toolResult.data.suggestedResponse}
+                      </p>
+                      <p style={{ color: C.muted, margin: "0 0 6px" }}>
+                        {toolResult.data.actionRequired}
+                      </p>
+                      <div style={{ fontSize: 11, color: C.muted }}>
+                        Est. resolution:{" "}
+                        {toolResult.data.estimatedResolutionDays} day(s)
+                      </div>
+                    </div>
+                  )}
+                  {toolResult?.type === "services" && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      {toolResult.data.summary && (
+                        <p
+                          style={{
+                            fontSize: 12.5,
+                            color: C.muted,
+                            margin: 0,
+                            fontStyle: "italic",
+                          }}
+                        >
+                          {toolResult.data.summary}
+                        </p>
+                      )}
+                      {(toolResult.data.recommendations || []).map((rec, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            background: "#fff",
+                            border: `1px solid ${C.border}`,
+                            borderRadius: 8,
+                            padding: 10,
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontWeight: 700,
+                              fontSize: 13,
+                              color: C.dark,
+                            }}
+                          >
+                            {rec.serviceName}
+                          </div>
+                          <div style={{ fontSize: 11, color: C.muted }}>
+                            {rec.department}
+                          </div>
+                          <div style={{ fontSize: 12, color: "#475569" }}>
+                            {rec.reason}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </>
+              )}
+
+              {!toolMode && (
+                <div
+                  style={{ textAlign: "center", color: C.muted, padding: 24 }}
+                >
+                  <FiTool
+                    size={30}
+                    style={{
+                      margin: "0 auto 8px",
+                      display: "block",
+                      opacity: 0.5,
+                    }}
+                  />
+                  <p style={{ fontSize: 13, margin: 0 }}>Select a tool above</p>
+                </div>
               )}
             </div>
           )}
 
-          {/* ─── HELP TAB ─── */}
+          {/* ─── SESSIONS ─── */}
+          {activeTab === "sessions" && (
+            <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 10,
+                }}
+              >
+                <span
+                  style={{
+                    fontWeight: 700,
+                    fontSize: 13,
+                    color: C.dark,
+                    display: "flex",
+                    gap: 6,
+                    alignItems: "center",
+                  }}
+                >
+                  <FiList size={15} /> Past sessions
+                </span>
+                <FiRefreshCw
+                  size={14}
+                  style={{ cursor: "pointer", color: C.primary }}
+                  onClick={loadSessions}
+                />
+              </div>
+              {sessions === null ? (
+                <p
+                  style={{ fontSize: 12, color: C.muted, textAlign: "center" }}
+                >
+                  Loading…
+                </p>
+              ) : sessions.length === 0 ? (
+                <p
+                  style={{
+                    fontSize: 12,
+                    color: C.muted,
+                    textAlign: "center",
+                    padding: 20,
+                  }}
+                >
+                  No past sessions yet.
+                </p>
+              ) : (
+                sessions.map((s) => (
+                  <div
+                    key={s._id}
+                    onClick={() => switchSession(s._id)}
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      marginBottom: 6,
+                      cursor: "pointer",
+                      background: s.isActive ? C.bg : "#fff",
+                      border: `1px solid ${s.isActive ? C.primary : C.border}`,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      transition: "background 0.15s",
+                    }}
+                  >
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: s.isActive ? 700 : 500,
+                          color: C.dark,
+                        }}
+                      >
+                        {s.preview || "(empty)"} {s.isActive && "· active"}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: C.muted }}>
+                        {new Date(s.updatedAt).toLocaleString()} ·{" "}
+                        {s.messageCount} messages
+                      </div>
+                    </div>
+                    <FiChevronLeft
+                      size={14}
+                      style={{ transform: "rotate(180deg)", color: C.muted }}
+                    />
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* ─── HELP ─── */}
           {activeTab === "help" && (
-            <div style={{ flex: 1, overflowY: "auto", padding: "14px" }}>
+            <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
               <h4
                 style={{
                   margin: "0 0 12px",
-                  fontSize: "14px",
-                  color: "#0F172A",
+                  fontSize: 14,
+                  color: C.dark,
                   display: "flex",
                   alignItems: "center",
-                  gap: "8px",
+                  gap: 8,
                 }}
               >
-                <FiBook size={18} />
-                Quick Reference
+                <FiBook size={17} /> Quick Reference
               </h4>
               {[
                 {
                   icon: <FiHome size={16} />,
-                  title: "Dashboard",
-                  desc: "View stats, AI digest, department performance charts",
+                  title: "Dashboard (/dashboard)",
+                  desc: "Stats, AI digest, department charts",
                 },
                 {
                   icon: <FiFileText size={16} />,
                   title: "Daily Report (/report)",
-                  desc: "Log daily services. Select dept → service → enter M/F counts. Leaders and above only.",
+                  desc: "Log daily services. Leaders and above only.",
                 },
                 {
                   icon: <FiStar size={16} />,
                   title: "Evaluation (/evaluation)",
-                  desc: "Score team members on 5 criteria (100 pts total). Export signed PDF.",
+                  desc: "Score on 5 criteria. Export signed PDF.",
                 },
                 {
                   icon: <FiUsers size={16} />,
                   title: "Peer Forum (/forum)",
-                  desc: "Fill attendance, discussion topics, gaps, agreements. AI generates minutes.",
-                },
-                {
-                  icon: <FiBarChart2 size={16} />,
-                  title: "Analytics (/analytics)",
-                  desc: "Generate reports by period. Export Excel/PDF/Word.",
-                },
-                {
-                  icon: <FiTool size={16} />,
-                  title: "Services (/services)",
-                  desc: "Browse all CRRSA service catalogue by department. Admin only.",
+                  desc: "Attendance, topics, agreements. AI minutes.",
                 },
                 {
                   icon: <FiFolder size={16} />,
                   title: "Document Vault (/documents)",
-                  desc: "Upload CRRSA documents. AI auto-fills metadata. Lifetime storage.",
+                  desc: "Upload CRRSA documents, AI metadata, search",
                 },
                 {
-                  icon: <FiUsersIcon size={16} />,
-                  title: "Users (/users)",
-                  desc: "Manage users. Assign roles and teams. Admin only.",
-                },
-                {
-                  icon: <FiUserCheck size={16} />,
-                  title: "Teams (/teams)",
-                  desc: "Create and manage teams. Superadmin only.",
+                  icon: <FiGlobe size={16} />,
+                  title: "Voice",
+                  desc: "Tap the mic and speak — Amharic or English",
                 },
               ].map((item, i) => (
                 <div
                   key={i}
                   style={{
                     padding: "10px 0",
-                    borderBottom: "1px solid #F1F5F9",
+                    borderBottom: `1px solid ${C.border}55`,
                     display: "flex",
-                    gap: "10px",
+                    gap: 10,
                   }}
                 >
-                  <span
-                    style={{
-                      fontSize: "18px",
-                      flexShrink: 0,
-                      marginTop: "1px",
-                      color: "#2563EB",
-                    }}
-                  >
+                  <span style={{ color: C.primary, marginTop: 1 }}>
                     {item.icon}
                   </span>
                   <div>
                     <div
-                      style={{
-                        fontWeight: 600,
-                        fontSize: "13px",
-                        color: "#0F172A",
-                      }}
+                      style={{ fontWeight: 700, fontSize: 13, color: C.dark }}
                     >
                       {item.title}
                     </div>
-                    <div
-                      style={{
-                        fontSize: "12px",
-                        color: "#64748B",
-                        marginTop: "2px",
-                      }}
-                    >
+                    <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>
                       {item.desc}
                     </div>
                   </div>
@@ -1714,38 +1512,22 @@ export default function ChatbotWidget() {
               ))}
               <div
                 style={{
-                  marginTop: "12px",
-                  background: "#EFF6FF",
-                  borderRadius: "8px",
+                  marginTop: 12,
+                  background: C.bg,
+                  borderRadius: 8,
                   padding: "10px 12px",
+                  fontSize: 12,
+                  color: C.dark,
+                  lineHeight: 1.6,
                 }}
               >
-                <div
-                  style={{
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    color: "#1D4ED8",
-                    marginBottom: "4px",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                  }}
-                >
-                  <FiInfo size={14} />
-                  Tips
-                </div>
-                <div
-                  style={{
-                    fontSize: "12px",
-                    color: "#1E293B",
-                    lineHeight: 1.5,
-                  }}
-                >
-                  • Ask me in Amharic for Amharic replies
-                  <br />
-                  • Use Tools tab to translate content or analyze complaints
-                  <br />• Type "help me with [feature]" for step-by-step guides
-                </div>
+                <FiInfo
+                  size={13}
+                  style={{ marginRight: 6, verticalAlign: "-2px" }}
+                />
+                I read live data: your team's reports, evaluations, and
+                notifications. Try "How did my team do this week?" in Amharic
+                too.
               </div>
             </div>
           )}
@@ -1753,75 +1535,30 @@ export default function ChatbotWidget() {
       )}
 
       <style>{`
-        @keyframes bounce {
+        @keyframes orbBounce {
           0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
           40% { transform: translateY(-6px); opacity: 1; }
         }
-        @keyframes spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
+        @keyframes orbPulse {
+          0%, 100% { box-shadow: 0 0 0 0 rgba(220,38,38,0.4); }
+          50% { box-shadow: 0 0 0 8px rgba(220,38,38,0); }
         }
-        /* Table styles */
-        table {
-          border-collapse: collapse;
+        @keyframes orbBreathe {
+          0%, 100% { transform: scale(1); }
+          50% { transform: scale(1.06); }
         }
-        table th {
-          background-color: #F1F5F9 !important;
-          font-weight: 600 !important;
+        @keyframes panelIn {
+          from { opacity: 0; transform: translateY(24px) scale(0.96); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
         }
-        table tr:hover td {
-          background-color: #F8FAFC !important;
-        }
-        /* Code styles */
-        code {
-          background-color: #F1F5F9;
-          padding: 1px 4px;
-          border-radius: 3px;
-          font-size: 11px;
-          color: #2563EB;
-          font-family: monospace;
-        }
-        /* Link styles */
-        a {
-          color: #2563EB;
-          text-decoration: underline;
-          text-decoration-color: #93C5FD;
-        }
-        a:hover {
-          color: #1D4ED8;
-          text-decoration-color: #2563EB;
-        }
-        /* Strong text */
-        strong {
-          color: #0F172A;
-          font-weight: 700;
-        }
-        
-        /* ✅ FIX: Mobile responsive for chatbot button */
-        @media (max-width: 768px) {
-          .chatbot-toggle {
-            width: 40px !important;
-            height: 40px !important;
-            min-width: 40px !important;
-            min-height: 40px !important;
-          }
-          .chatbot-toggle svg {
-            width: 16px !important;
-            height: 16px !important;
-          }
-        }
-        
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .cm-msg .cm-actions { display: flex; opacity: 0; transition: opacity 0.2s; }
+        .cm-msg:hover .cm-actions, .cm-msg .cm-actions[style*="flex"] { opacity: 1; }
         @media (max-width: 480px) {
-          .chatbot-toggle {
-            width: 36px !important;
-            height: 36px !important;
-            min-width: 36px !important;
-            min-height: 36px !important;
-          }
-          .chatbot-toggle svg {
-            width: 14px !important;
-            height: 14px !important;
-          }
+          .chatbot-panel { width: calc(100vw - 16px) !important; height: calc(100vh - 120px) !important; bottom: 80px !important; right: 8px !important; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
         }
       `}</style>
     </>

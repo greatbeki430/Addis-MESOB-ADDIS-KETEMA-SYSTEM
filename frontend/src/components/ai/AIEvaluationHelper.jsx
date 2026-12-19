@@ -6,7 +6,7 @@ import { C } from "../../styles/theme";
 const AIEvaluationHelper = ({
   evaluationData,
   onApplyFeedback,
-  language = "am", // ✅ Added with default
+  language = "am",
   className = "",
 }) => {
   const [loading, setLoading] = useState(false);

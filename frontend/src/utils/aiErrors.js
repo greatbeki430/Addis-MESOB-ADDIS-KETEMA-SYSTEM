@@ -1,6 +1,5 @@
-//frontend/src/utils/aiErrors.js
-// Normalizes AI backend errors into a human-readable message.
-// Matches codes emitted by backend aiService normalizeAIError().
+// One shared mapper for all AI component errors.
+// Codes match backend aiService.normalizeAIError().
 export const getAIErrorMessage = (err, action = "Request") => {
   const code = err?.response?.data?.code || err?.code;
   const serverMsg = err?.response?.data?.message;
