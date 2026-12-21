@@ -5,6 +5,7 @@
 // follow-up chips · safe markdown · data cards
 
 import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { chatbotAPI, aiAPI } from "../../services/api";
 import { C, F, shadows } from "../../styles/theme";
@@ -750,53 +751,56 @@ export default function ChatbotWidget() {
 
   return (
     <>
-      {/* ═══ 3D Orb launcher ═══ */}
-      <div
-        onClick={() => setIsOpen((o) => !o)}
-        role="button"
-        aria-label="Open MESOB Assistant"
-        style={{
-          position: "fixed",
-          bottom: "clamp(80px, 12vh, 100px)",
-          right: "clamp(12px, 2vw, 20px)",
-          width: buttonSize,
-          height: buttonSize,
-          zIndex: 1102,
-          transition: "transform 0.25s cubic-bezier(0.34,1.56,0.64,1)",
-          transform: isOpen ? "scale(0.92)" : "scale(1)",
-        }}
-        onMouseEnter={(e) =>
-          (e.currentTarget.style.transform = isOpen
-            ? "scale(0.92)"
-            : "scale(1.12)")
-        }
-        onMouseLeave={(e) =>
-          (e.currentTarget.style.transform = isOpen
-            ? "scale(0.92)"
-            : "scale(1)")
-        }
-      >
-        <AIOrb
-          size={buttonSize}
-          loading={isLoading && !isOpen}
-          unread={unreadCount}
-        />
-        {isOpen && (
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              display: "grid",
-              placeItems: "center",
-              color: C.dark,
-              fontSize: 22,
-              pointerEvents: "none",
-            }}
-          >
-            <FiX />
-          </div>
-        )}
-      </div>
+      {/* ═══ 3D Orb launcher — rendered outside parent stacking contexts ═══ */}
+      {createPortal(
+        <div
+          onClick={() => setIsOpen((o) => !o)}
+          role="button"
+          aria-label="Open MESOB Assistant"
+          style={{
+            position: "fixed",
+            bottom: "clamp(80px, 12vh, 100px)",
+            right: "clamp(12px, 2vw, 20px)",
+            width: buttonSize,
+            height: buttonSize,
+            zIndex: 1102,
+            transition: "transform 0.25s cubic-bezier(0.34,1.56,0.64,1)",
+            transform: isOpen ? "scale(0.92)" : "scale(1)",
+          }}
+          onMouseEnter={(e) =>
+            (e.currentTarget.style.transform = isOpen
+              ? "scale(0.92)"
+              : "scale(1.12)")
+          }
+          onMouseLeave={(e) =>
+            (e.currentTarget.style.transform = isOpen
+              ? "scale(0.92)"
+              : "scale(1)")
+          }
+        >
+          <AIOrb
+            size={buttonSize}
+            loading={isLoading && !isOpen}
+            unread={unreadCount}
+          />
+          {isOpen && (
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                display: "grid",
+                placeItems: "center",
+                color: C.dark,
+                fontSize: 22,
+                pointerEvents: "none",
+              }}
+            >
+              <FiX />
+            </div>
+          )}
+        </div>,
+        document.body,
+      )}
 
       {/* ═══ Panel ═══ */}
       {isOpen && (
