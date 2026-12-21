@@ -36,6 +36,9 @@ import {
   FiThumbsDown,
   FiList,
   FiVolume2,
+  FiPause,
+  FiPlay,
+  FiSquare,
   FiChevronLeft,
 } from "react-icons/fi";
 
@@ -47,8 +50,18 @@ const glass = {
   border: `1px solid ${C.border}`,
 };
 
+const getSpeechMessageId = (msg) =>
+  msg.sessionId && Number.isInteger(msg._serverIndex)
+    ? `${msg.sessionId}:${msg._serverIndex}`
+    : `${msg.timestamp || ""}:${msg.content}`;
 // ─── Message bubble ───────────────────────────────────────────
-const ChatMessage = ({ msg, onAction, isLast }) => {
+const ChatMessage = ({
+  msg,
+  onAction,
+  isLast,
+  speakingMessageId,
+  isSpeechPaused,
+}) => {
   const isUser = msg.role === "user";
   const isSystem = msg.role === "system";
 
@@ -190,11 +203,35 @@ const ChatMessage = ({ msg, onAction, isLast }) => {
               onClick={() => onAction?.("regenerate", msg)}
               hidden={!isLast}
             />
-            <IconAction
-              icon={<FiVolume2 size={12} />}
-              label="Listen"
-              onClick={() => onAction?.("speak", msg)}
-            />
+            {speakingMessageId === getSpeechMessageId(msg) ? (
+              <>
+                {isSpeechPaused ? (
+                  <IconAction
+                    icon={<FiPlay size={12} />}
+                    label="Resume"
+                    onClick={() => onAction?.("resume", msg)}
+                  />
+                ) : (
+                  <IconAction
+                    icon={<FiPause size={12} />}
+                    label="Pause"
+                    onClick={() => onAction?.("pause", msg)}
+                  />
+                )}
+
+                <IconAction
+                  icon={<FiSquare size={11} />}
+                  label="Stop"
+                  onClick={() => onAction?.("stop", msg)}
+                />
+              </>
+            ) : (
+              <IconAction
+                icon={<FiVolume2 size={12} />}
+                label="Listen"
+                onClick={() => onAction?.("speak", msg)}
+              />
+            )}
             {msg.sessionId && Number.isInteger(msg._serverIndex) && (
               <>
                 <IconAction
@@ -309,6 +346,12 @@ export default function ChatbotWidget() {
   const [followUps, setFollowUps] = useState([]);
   const [sessions, setSessions] = useState(null); // null = not loaded
   const [listening, setListening] = useState(false);
+  // Text-to-speech playback state
+  const [speakingMessageId, setSpeakingMessageId] = useState(null);
+  const [isSpeechPaused, setIsSpeechPaused] = useState(false);
+
+  const speechRef = useRef(null);
+
   const [toolMode, setToolMode] = useState(null);
   const [toolInput, setToolInput] = useState("");
   const [toolResult, setToolResult] = useState(null);
@@ -376,6 +419,14 @@ export default function ChatbotWidget() {
       setTimeout(() => inputRef.current?.focus(), 150);
   }, [isOpen, activeTab]);
 
+  // Stop speech playback when the chatbot component unmounts.
+  useEffect(() => {
+    return () => {
+      window.speechSynthesis?.cancel();
+      speechRef.current = null;
+    };
+  }, []);
+
   // ─── Core send ─────────────────────────────────────────────
   const doSend = useCallback(
     async (text, { regenerate = false, replaceCount = 0 } = {}) => {
@@ -439,14 +490,73 @@ export default function ChatbotWidget() {
     (type, payload) => {
       if (type === "speak") {
         if (!("speechSynthesis" in window)) return;
+
+        // Stop any previous reading before starting a new one.
         window.speechSynthesis.cancel();
+
         const utter = new SpeechSynthesisUtterance(
           payload.content.replace(/[#*`|>-]/g, "").slice(0, 600),
         );
+
         utter.lang = /[\u1200-\u137F]/.test(payload.content)
           ? "am-ET"
           : "en-US";
+
+        // Track the exact utterance currently playing.
+        speechRef.current = utter;
+
+        const messageId =
+          payload.sessionId && Number.isInteger(payload._serverIndex)
+            ? `${payload.sessionId}:${payload._serverIndex}`
+            : `${payload.timestamp || ""}:${payload.content}`;
+
+        setSpeakingMessageId(messageId);
+        setIsSpeechPaused(false);
+
+        utter.onend = () => {
+          if (speechRef.current === utter) {
+            speechRef.current = null;
+            setSpeakingMessageId(null);
+            setIsSpeechPaused(false);
+          }
+        };
+
+        utter.onerror = () => {
+          if (speechRef.current === utter) {
+            speechRef.current = null;
+            setSpeakingMessageId(null);
+            setIsSpeechPaused(false);
+          }
+        };
+
         window.speechSynthesis.speak(utter);
+        return;
+      }
+
+      // Pause the current reading.
+      if (type === "pause") {
+        if (window.speechSynthesis.speaking) {
+          window.speechSynthesis.pause();
+          setIsSpeechPaused(true);
+        }
+        return;
+      }
+
+      // Resume a paused reading.
+      if (type === "resume") {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+          setIsSpeechPaused(false);
+        }
+        return;
+      }
+
+      // Stop reading immediately.
+      if (type === "stop") {
+        window.speechSynthesis.cancel();
+        speechRef.current = null;
+        setSpeakingMessageId(null);
+        setIsSpeechPaused(false);
         return;
       }
       if (type === "regenerate") {
@@ -651,7 +761,7 @@ export default function ChatbotWidget() {
           right: "clamp(12px, 2vw, 20px)",
           width: buttonSize,
           height: buttonSize,
-          zIndex: 1000,
+          zIndex: 1102,
           transition: "transform 0.25s cubic-bezier(0.34,1.56,0.64,1)",
           transform: isOpen ? "scale(0.92)" : "scale(1)",
         }}
@@ -707,7 +817,7 @@ export default function ChatbotWidget() {
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",
-            zIndex: 1001,
+            zIndex: 1100,
             animation: "panelIn 0.35s cubic-bezier(0.34,1.4,0.64,1)",
           }}
         >
@@ -871,6 +981,8 @@ export default function ChatbotWidget() {
                     msg={msg}
                     onAction={handleAction}
                     isLast={i === messages.length - 1 && !isLoading}
+                    speakingMessageId={speakingMessageId}
+                    isSpeechPaused={isSpeechPaused}
                   />
                 ))}
                 {isLoading && (
