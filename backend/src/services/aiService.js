@@ -43,22 +43,50 @@ const withTimeout = (promise, ms = AI_TIMEOUT_MS, label = "AI request") => {
 // ============================================================
 // RETRY MECHANISM
 // ============================================================
-const withRetry = async (fn, maxRetries = 2, delay = 1000) => {
+const isRetryableAIError = (error) => {
+  const status =
+    error?.status ?? error?.response?.status ?? error?.statusCode ?? null;
+
+  if (error?.code === "AI_TIMEOUT" || error?.code === "AI_NETWORK_ERROR") {
+    return true;
+  }
+
+  if (status === 408 || status === 425 || status === 429) {
+    return true;
+  }
+
+  if (status >= 500 && status <= 599) {
+    return true;
+  }
+
+  return false;
+};
+
+const withRetry = async (fn, maxAttempts = 2, delay = 1000) => {
   let lastError;
-  for (let i = 0; i < maxRetries; i++) {
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await fn();
     } catch (error) {
       lastError = error;
+
+      const retryable = isRetryableAIError(error);
+
       console.warn(
-        `[aiService] Retry ${i + 1}/${maxRetries} failed:`,
-        error.message,
+        `[aiService] Attempt ${attempt}/${maxAttempts} failed: ${
+          error?.code || "AI_ERROR"
+        }`,
       );
-      if (i < maxRetries - 1) {
-        await new Promise((resolve) => setTimeout(resolve, delay * (i + 1)));
+
+      if (!retryable || attempt === maxAttempts) {
+        throw error;
       }
+
+      await new Promise((resolve) => setTimeout(resolve, delay * attempt));
     }
   }
+
   throw lastError;
 };
 
@@ -77,9 +105,7 @@ if (!GEMINI_KEY) {
   try {
     geminiClient = new GoogleGenAI({ apiKey: GEMINI_KEY });
     geminiInitialized = true;
-    console.log(
-      `[aiService] ✅ Gemini client initialized (${GEMINI_KEY.slice(0, 6)}...)`,
-    );
+    console.log("[aiService] Gemini client initialized.");
   } catch (e) {
     console.error("[aiService] ❌ Gemini init failed:", e.message);
   }
@@ -99,9 +125,7 @@ if (!GROQ_KEY) {
   try {
     groqClient = new Groq({ apiKey: GROQ_KEY });
     groqInitialized = true;
-    console.log(
-      `[aiService] ✅ Groq client initialized (${GROQ_KEY.slice(0, 6)}...)`,
-    );
+    console.log("[aiService] Groq client initialized.");
   } catch (e) {
     console.error("[aiService] ❌ Groq init failed:", e.message);
   }
@@ -122,9 +146,7 @@ if (!COHERE_KEY) {
   try {
     cohereClient = new CohereClientV2({ token: COHERE_KEY });
     cohereInitialized = true;
-    console.log(
-      `[aiService] ✅ Cohere client initialized (${COHERE_KEY.slice(0, 6)}...)`,
-    );
+    console.log("[aiService] Cohere client initialized.");
   } catch (e) {
     console.error("[aiService] ❌ Cohere init failed:", e.message);
   }
@@ -143,9 +165,7 @@ if (!DEEPSEEK_KEY) {
   );
 } else {
   deepseekInitialized = true;
-  console.log(
-    `[aiService] ✅ DeepSeek configured (${DEEPSEEK_KEY.slice(0, 6)}...)`,
-  );
+  console.log("[aiService] DeepSeek configured.");
 }
 
 // ============================================================
@@ -210,10 +230,11 @@ IMPORTANT - CORRECT SYSTEM INFORMATION:
 4. BRANCHES: Currently deployed at Addis Ketema Branch, but designed to be distributed to all Addis MESOB branches.
 
 5. TECH STACK (actual):
-   - Frontend: React.js with Material-UI, Amharic/English localization
-   - Backend: Node.js (Express) + TypeScript
-   - Database: PostgreSQL
-   - Hosting: Render.com
+   - Frontend: React.js with Vite
+   - Backend: Node.js with Express.js
+   - Database: MongoDB
+   - Deployment: Vercel (frontend) and Render.com (backend)
+   - Architecture: MERN stack
 
 6. DEPARTMENTS MANAGED (CRRSA departments):
    - Revenue (ገቢዎች) - Tax collection, business licensing, fee payments
@@ -521,7 +542,12 @@ const generateText = async (
     try {
       // ✅ Wrap with retry mechanism
       const result = await withRetry(
-        () => provider.fn(prompt, systemInstruction, history),
+        () =>
+          withTimeout(
+            provider.fn(prompt, systemInstruction, history),
+            AI_TIMEOUT_MS,
+            `${provider.name} text generation`,
+          ),
         2,
         1000,
       );
@@ -542,7 +568,7 @@ const generateText = async (
       return result.text;
     } catch (err) {
       console.warn(
-        `[aiService] ⚠️ ${provider.name} failed: ${err.code || "unknown"} - ${err.message}`,
+        `[aiService] ${provider.name} failed: ${err.code || "AI_ERROR"}`,
       );
       errors.push({ provider: provider.name, error: err });
       lastError = err;
@@ -554,7 +580,7 @@ const generateText = async (
     errors.map((e) => `${e.provider}:${e.error.code}`),
   );
   const finalError = new Error(
-    `All AI providers failed. Last error: ${lastError?.message || "Unknown"}`,
+    "All configured AI providers are currently unavailable.",
   );
   finalError.code = "ALL_PROVIDERS_FAILED";
   finalError.errors = errors;
@@ -833,46 +859,150 @@ const CHATBOT_TOOLS = [
 ];
 
 const runChatToolCall = async (name, args, user) => {
-  const DailyReport = require("../models/DailyReport");
-  const Service = require("../models/Service");
   try {
+    const DailyReport = require("../models/DailyReport");
+
+    if (!user?._id) {
+      return JSON.stringify({
+        error: "Authenticated user information is missing.",
+      });
+    }
+
+    // ============================================
+    // TOOL 1: GET DAILY REPORTS
+    // ============================================
     if (name === "getDailyReports") {
+      const rawDays = Number(args?.days);
+
+      const days = Number.isFinite(rawDays)
+        ? Math.min(Math.max(Math.floor(rawDays), 1), 90)
+        : 7;
+
       const since = new Date();
-      since.setDate(since.getDate() - (args?.days || 7));
+      since.setDate(since.getDate() - days);
+
       const reports = await DailyReport.find({
-        user: user._id,
+        createdBy: user._id,
         date: { $gte: since },
       })
         .sort({ date: -1 })
         .limit(10)
         .populate("team", "name")
         .select(
-          "date grandTotal entries.dept entries.total entries.male entries.female",
+          "date grandTotal entries.dept entries.service entries.total entries.male entries.female summary status team",
         );
+
       return JSON.stringify(reports);
     }
+
+    // ============================================
+    // TOOL 2: SEARCH DOCUMENTS
+    // ============================================
     if (name === "searchDocuments") {
-      const Document = require("../models/Document");
-      const docs = await Document.find({
-        $or: [
-          { title: new RegExp(args.query, "i") },
-          { referenceNumber: new RegExp(args.query, "i") },
-        ],
-      })
+      const CRRSADocument = require("../models/CRRSADocument");
+
+      const query = String(args?.query || "").trim();
+
+      if (!query || query.length > 100) {
+        return JSON.stringify({
+          error: "Please provide a valid search query.",
+        });
+      }
+
+      // Apply the same document visibility rules
+      // used by documentController.js.
+      const filter = {
+        isDeleted: false,
+      };
+
+      if (user.role === "employee") {
+        filter.$or = [{ accessLevel: "employee" }, { uploadedBy: user._id }];
+      } else if (user.role === "leader") {
+        filter.$or = [
+          {
+            accessLevel: {
+              $in: ["employee", "leader"],
+            },
+          },
+          { uploadedBy: user._id },
+        ];
+      } else if (!["admin", "superadmin"].includes(user.role)) {
+        return JSON.stringify({
+          error: "You are not authorized to search documents.",
+        });
+      }
+
+      // Admin and superadmin can search all documents.
+      // Use the same MongoDB text index as documentController.js.
+      filter.$text = {
+        $search: query,
+      };
+
+      const documents = await CRRSADocument.find(filter)
+        .select(
+          "title referenceNumber documentType aiExtractedData.summary accessLevel",
+        )
+        .sort({ createdAt: -1 })
         .limit(5)
-        .select("title referenceNumber documentType aiExtractedData.summary");
-      return JSON.stringify(docs);
+        .lean();
+
+      return JSON.stringify({
+        count: documents.length,
+        documents,
+      });
     }
+
+    // ============================================
+    // TOOL 3: FIND AVAILABLE SERVICES
+    // ============================================
     if (name === "findServices") {
       const Service = require("../models/Service");
-      const services = await Service.find({ active: true })
-        .limit(30)
-        .select("name nameEn dept deptEn");
-      return JSON.stringify(services);
+
+      const query = String(args?.query || "").trim();
+
+      if (!query || query.length > 100) {
+        return JSON.stringify({
+          error: "Please provide a valid service search query.",
+        });
+      }
+
+      // Escape special regex characters to prevent unintended regex patterns.
+      const safeQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const searchRegex = new RegExp(safeQuery, "i");
+
+      // Search active services using both English and local-language fields.
+      const services = await Service.find({
+        active: true,
+        $or: [
+          { name: searchRegex },
+          { nameEn: searchRegex },
+          { dept: searchRegex },
+          { deptEn: searchRegex },
+        ],
+      })
+        .select("name nameEn dept deptEn stdTime")
+        .sort({ deptEn: 1, nameEn: 1 })
+        .limit(10)
+        .lean();
+
+      return JSON.stringify({
+        count: services.length,
+        services,
+      });
     }
-    return "Unknown tool";
+
+    return JSON.stringify({
+      error: "Unknown chatbot tool.",
+    });
   } catch (err) {
-    return JSON.stringify({ error: err.message });
+    console.error("[aiService] Chat tool execution failed:", {
+      tool: name,
+      code: err.code || "AI_TOOL_ERROR",
+    });
+
+    return JSON.stringify({
+      error: "Unable to retrieve the requested information.",
+    });
   }
 };
 
@@ -1168,7 +1298,7 @@ Return ONLY this JSON (no other text):
         break;
       } catch (err) {
         console.warn(
-          `[aiService] ⚠️ ${provider.name} vision failed: ${err.code || "unknown"} - ${err.message}`,
+          `[aiService] ${provider.name} vision failed: ${err.code || "AI_ERROR"}`,
         );
         visionErrors.push({ provider: provider.name, error: err });
       }
@@ -1213,10 +1343,6 @@ Return ONLY this JSON (no other text):
     result.confidence = result.confidence || "low";
     result.notes = result.notes || "Document analyzed.";
     result.tags = result.tags || ["ethiopian", "document"];
-
-    if (result.documentType === "birth_certificate") {
-      result.confidence = "high";
-    }
 
     console.log(
       `[aiService] ✅ Analysis complete: ${result.documentType} (${result.confidence} confidence, via ${usedProvider})`,
@@ -1289,7 +1415,7 @@ const generatePerformanceTrend = async (reportsArray, teamName) => {
     .slice(0, 30)
     .map(
       (r) =>
-        `${r.date}: ${r.grandTotal} services, top dept: ${r.entries?.sort((a, b) => b.total - a.total)[0]?.dept || "N/A"}`,
+        `${r.date}: ${r.grandTotal} services, top dept: ${[...(r.entries || [])].sort((a, b) => b.total - a.total)[0]?.dept || "N/A"}`,
     )
     .join("\n");
 

@@ -16,7 +16,7 @@ const buildDataContext = async (user) => {
 
     const [recentReports, teamEvaluations, unreadNotifications] =
       await Promise.all([
-        DailyReport.find({ user: user._id, date: { $gte: since } })
+        DailyReport.find({ createdBy: user._id, date: { $gte: since } })
           .sort({ date: -1 })
           .limit(5)
           .populate("team", "name")
@@ -91,20 +91,16 @@ const sendMessage = async (req, res) => {
     const { message, language } = req.body;
 
     if (!message || typeof message !== "string" || !message.trim()) {
-      return res
-        .status(400)
-        .json({
-          message: "Message text is required",
-          code: "MESSAGE_REQUIRED",
-        });
+      return res.status(400).json({
+        message: "Message text is required",
+        code: "MESSAGE_REQUIRED",
+      });
     }
     if (message.length > 1000) {
-      return res
-        .status(400)
-        .json({
-          message: "Message too long (max 1000 characters)",
-          code: "MESSAGE_TOO_LONG",
-        });
+      return res.status(400).json({
+        message: "Message too long (max 1000 characters)",
+        code: "MESSAGE_TOO_LONG",
+      });
     }
 
     let session = await ChatSession.findOne({
@@ -127,6 +123,7 @@ const sendMessage = async (req, res) => {
       }));
 
     const userContext = {
+      _id: req.user._id.toString(),
       name: req.user.name || "User",
       role: req.user.role || "Employee",
       team: req.user.team?.toString() || null,
@@ -158,6 +155,7 @@ const sendMessage = async (req, res) => {
       followUps: result.followUps || [],
       data: result.data || null,
       sessionId: session._id,
+      assistantMessageIndex: session.messages.length - 1,
       messageCount: session.messages.length,
     });
   } catch (error) {
@@ -186,9 +184,12 @@ const getChatHistory = async (req, res) => {
         isNewSession: true,
       });
     }
+    const messageOffset = Math.max(session.messages.length - 30, 0);
+
     res.json({
       messages: session.messages.slice(-30),
       sessionId: session._id,
+      messageOffset,
       messageCount: session.messages.length,
       isNewSession: false,
     });
@@ -284,19 +285,23 @@ const switchSession = async (req, res) => {
 const rateMessage = async (req, res) => {
   try {
     const { sessionId, index, feedback } = req.body;
-    if (!["up", "down", null].includes(feedback)) {
-      return res
-        .status(400)
-        .json({
-          message: "feedback must be 'up', 'down', or null",
-          code: "BAD_FEEDBACK",
-        });
+
+    if (
+      !sessionId ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      !["up", "down", null].includes(feedback)
+    ) {
+      return res.status(400).json({
+        message: "Invalid sessionId, index, or feedback.",
+        code: "BAD_FEEDBACK",
+      });
     }
     const session = await ChatSession.findOne({
       _id: sessionId,
       user: req.user._id,
     });
-    if (!session || !session.messages[index]) {
+    if (!session || index >= session.messages.length) {
       return res
         .status(404)
         .json({ message: "Message not found", code: "MESSAGE_NOT_FOUND" });

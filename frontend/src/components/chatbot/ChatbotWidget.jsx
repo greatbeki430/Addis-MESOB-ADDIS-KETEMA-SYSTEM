@@ -195,38 +195,42 @@ const ChatMessage = ({ msg, onAction, isLast }) => {
               label="Listen"
               onClick={() => onAction?.("speak", msg)}
             />
-            <IconAction
-              icon={
-                msg.feedback === "up" ? (
-                  <FiThumbsUp size={12} color={C.primary} />
-                ) : (
-                  <FiThumbsUp size={12} />
-                )
-              }
-              label=""
-              onClick={() =>
-                onAction?.("feedback", {
-                  msg,
-                  value: msg.feedback === "up" ? null : "up",
-                })
-              }
-            />
-            <IconAction
-              icon={
-                msg.feedback === "down" ? (
-                  <FiThumbsDown size={12} color="#DC2626" />
-                ) : (
-                  <FiThumbsDown size={12} />
-                )
-              }
-              label=""
-              onClick={() =>
-                onAction?.("feedback", {
-                  msg,
-                  value: msg.feedback === "down" ? null : "down",
-                })
-              }
-            />
+            {msg.sessionId && Number.isInteger(msg._serverIndex) && (
+              <>
+                <IconAction
+                  icon={
+                    msg.feedback === "up" ? (
+                      <FiThumbsUp size={12} color={C.primary} />
+                    ) : (
+                      <FiThumbsUp size={12} />
+                    )
+                  }
+                  label=""
+                  onClick={() =>
+                    onAction?.("feedback", {
+                      msg,
+                      value: msg.feedback === "up" ? null : "up",
+                    })
+                  }
+                />
+                <IconAction
+                  icon={
+                    msg.feedback === "down" ? (
+                      <FiThumbsDown size={12} color="#DC2626" />
+                    ) : (
+                      <FiThumbsDown size={12} />
+                    )
+                  }
+                  label=""
+                  onClick={() =>
+                    onAction?.("feedback", {
+                      msg,
+                      value: msg.feedback === "down" ? null : "down",
+                    })
+                  }
+                />
+              </>
+            )}
           </div>
         )}
       </div>
@@ -324,8 +328,13 @@ export default function ChatbotWidget() {
         .getHistory()
         .then((res) => {
           if (!mounted) return;
-          const msgs = (res.data.messages || []).map((m) => ({
+          const messageOffset = res.data.messageOffset || 0;
+          const sessionId = res.data.sessionId;
+
+          const msgs = (res.data.messages || []).map((m, index) => ({
             ...m,
+            sessionId,
+            _serverIndex: messageOffset + index,
             timestamp: m.timestamp || m.createdAt || new Date(),
           }));
           setMessages(
@@ -395,6 +404,8 @@ export default function ChatbotWidget() {
             role: "assistant",
             content: reply,
             data: res.data.data || null,
+            sessionId: res.data.sessionId,
+            _serverIndex: res.data.assistantMessageIndex,
             timestamp: new Date(),
           },
         ]);
@@ -452,16 +463,37 @@ export default function ChatbotWidget() {
       }
       if (type === "feedback") {
         const { msg, value } = payload;
-        setMessages((prev) =>
-          prev.map((m) => (m === msg ? { ...m, feedback: value } : m)),
-        );
+
+        // Only save feedback for messages that exist in the database.
+        if (!msg.sessionId || !Number.isInteger(msg._serverIndex)) {
+          console.warn(
+            "Cannot submit feedback: message index or session ID is missing.",
+          );
+          return;
+        }
+
         chatbotAPI
           .rateMessage({
             sessionId: msg.sessionId,
-            index: messages.indexOf(msg),
+            index: msg._serverIndex,
             feedback: value,
           })
-          .catch(() => {});
+          .then(() => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.sessionId === msg.sessionId &&
+                m._serverIndex === msg._serverIndex
+                  ? { ...m, feedback: value }
+                  : m,
+              ),
+            );
+          })
+          .catch((err) => {
+            console.error(
+              "Failed to save chatbot feedback:",
+              err.response?.data || err.message,
+            );
+          });
       }
     },
     [messages, doSend],
@@ -529,27 +561,18 @@ export default function ChatbotWidget() {
     if (activeTab === "sessions" && !sessions) loadSessions();
   }, [activeTab, sessions, loadSessions]);
 
-  const switchSession = async (sessionId) => {
+  const switchSession = async (selectedSessionId) => {
     try {
-      await chatbotAPI.switchSession(sessionId);
-      setActiveTab("chat");
-      setSessionLoaded(false);
+      await chatbotAPI.switchSession(selectedSessionId);
+
       setMessages([]);
-      // force reload via a nudge: toggle flag through timeout
-      setTimeout(
-        () =>
-          chatbotAPI.getHistory().then((res) => {
-            const msgs = (res.data.messages || []).map((m) => ({
-              ...m,
-              timestamp: m.timestamp || new Date(),
-            }));
-            setMessages(msgs.length ? msgs : []);
-            setSessionLoaded(true);
-          }),
-        0,
+      setSessionLoaded(false);
+      setActiveTab("chat");
+    } catch (err) {
+      console.error(
+        "Failed to switch chatbot session:",
+        err.response?.data || err.message,
       );
-    } catch {
-      /* silent */
     }
   };
 
