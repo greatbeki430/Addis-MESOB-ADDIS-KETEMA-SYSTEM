@@ -6,6 +6,7 @@ import {
   FiUser,
   FiTarget,
   FiRefreshCw,
+  FiSliders,
 } from "react-icons/fi";
 import { useLanguage } from "../hooks/useLanguage";
 import { useAuth } from "../hooks/useAuth";
@@ -15,17 +16,19 @@ import PeriodSelector from "../components/leaderboard/PeriodSelector";
 import TeamLeaderboard from "../components/leaderboard/TeamLeaderboard";
 import PersonLeaderboard from "../components/leaderboard/PersonLeaderboard";
 import MyPerformanceCard from "../components/leaderboard/MyPerformanceCard";
+import SuperAdminEvaluationPanel from "../components/leaderboard/SuperAdminEvaluationPanel";
 
 const Leaderboard = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
 
-  const isAdminTier = user?.role === "admin" || user?.role === "superadmin";
+  const isSuperAdmin = user?.role === "superadmin";
+  const isAdminTier = user?.role === "admin" || isSuperAdmin;
   const isLeader = user?.role === "leader";
-  const canSeePeopleTab = true; // everyone sees the ranking; detail is redacted server-side
 
-  const [tab, setTab] = useState("teams"); // "teams" | "people" | "me"
-  const [teamSource, setTeamSource] = useState("evaluation"); // "evaluation" | "forum"
+  const [tab, setTab] = useState("teams"); // "teams" | "people" | "me" | "evaluate"
+  const [evaluateSubTab, setEvaluateSubTab] = useState("teams"); // "teams" | "people"
+  const [teamSource, setTeamSource] = useState("superadmin"); // "superadmin" | "forum"
   const [period, setPeriod] = useState({ from: "", to: "" });
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -36,27 +39,36 @@ const Leaderboard = () => {
         label: t("leaderboard.tabTeams") || "Teams",
         icon: <FiUsers size={16} />,
       },
-    ];
-    if (canSeePeopleTab) {
-      list.push({
+      {
         key: "people",
         label: t("leaderboard.tabPeople") || "People",
         icon: <FiUser size={16} />,
+      },
+      {
+        key: "me",
+        label: t("leaderboard.tabMe") || "My Performance",
+        icon: <FiTarget size={16} />,
+      },
+    ];
+    if (isSuperAdmin) {
+      list.push({
+        key: "evaluate",
+        label: t("leaderboard.tabEvaluate") || "Super Admin Scoring",
+        icon: <FiSliders size={16} />,
       });
     }
-    list.push({
-      key: "me",
-      label: t("leaderboard.tabMe") || "My Performance",
-      icon: <FiTarget size={16} />,
-    });
     return list;
-  }, [canSeePeopleTab, t]);
-
-  if (!canSeePeopleTab && tab === "people") {
-    setTab("teams");
-  }
+  }, [isSuperAdmin, t]);
 
   const refresh = () => setRefreshKey((k) => k + 1);
+
+  const openSuperAdminScoring = (sub = "teams") => {
+    if (!isSuperAdmin) return;
+    setEvaluateSubTab(sub);
+    setTab("evaluate");
+  };
+
+  const activeTab = !isSuperAdmin && tab === "evaluate" ? "teams" : tab;
 
   return (
     <div
@@ -115,15 +127,20 @@ const Leaderboard = () => {
               }}
             >
               {t("leaderboard.subtitle") ||
-                "Monthly team and individual rankings across evaluations and forum reports"}
+                "Unbiased inter-team & individual rankings evaluated by the Super Admin, plus objective forum activity and intra-team standings"}
             </p>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {isAdminTier && (
-            <PeriodSelector value={period} onChange={setPeriod} />
-          )}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+          }}
+        >
+          <PeriodSelector value={period} onChange={setPeriod} />
           <button
             type="button"
             onClick={refresh}
@@ -158,25 +175,48 @@ const Leaderboard = () => {
         </div>
       </header>
 
-      <LeaderboardTabs tabs={tabs} activeKey={tab} onChange={setTab} />
+      <LeaderboardTabs
+        tabs={tabs}
+        activeKey={activeTab}
+        onChange={(nextKey) => {
+          if (nextKey === "evaluate") setEvaluateSubTab("teams");
+          setTab(nextKey);
+        }}
+      />
 
       <div style={{ marginTop: SPACING.lg }}>
-        {tab === "teams" && (
+        {activeTab === "teams" && (
           <TeamLeaderboard
             source={teamSource}
             onSourceChange={setTeamSource}
             period={period}
             refreshKey={refreshKey}
             canDrillDown={isAdminTier || isLeader}
+            onOpenSuperAdminScoring={() => openSuperAdminScoring("teams")}
           />
         )}
 
-        {tab === "people" && canSeePeopleTab && (
-          <PersonLeaderboard period={period} refreshKey={refreshKey} />
+        {activeTab === "people" && (
+          <PersonLeaderboard
+            period={period}
+            refreshKey={refreshKey}
+            onOpenSuperAdminPeopleScoring={() =>
+              openSuperAdminScoring("people")
+            }
+          />
         )}
 
-        {tab === "me" && (
+        {activeTab === "me" && (
           <MyPerformanceCard period={period} refreshKey={refreshKey} />
+        )}
+
+        {activeTab === "evaluate" && isSuperAdmin && (
+          <SuperAdminEvaluationPanel
+            period={period}
+            initialSubTab={evaluateSubTab}
+            refreshKey={refreshKey}
+            onEvaluationsSaved={refresh}
+          />
         )}
       </div>
     </div>

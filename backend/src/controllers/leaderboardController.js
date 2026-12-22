@@ -1,20 +1,22 @@
 // backend/src/controllers/leaderboardController.js
-// HTTP layer for the four leaderboards. All ranking math lives in
-// leaderboardService — this file only:
-//   1. Parses + validates query params (from, to, source, limit)
+// HTTP layer for the leaderboards and Super Admin evaluation endpoints.
+// All ranking math lives in leaderboardService — this file:
+//   1. Parses + validates query params / request payloads
 //   2. Calls the right service function
-//   3. Redacts fields per role BEFORE responding
-//
-// Redaction is server-side on purpose. If we sent everything and relied
-// on the client to hide sensitive fields, an employee could open devtools
-// and read every team's per-member scores. Doing it here means the data
-// literally never leaves the server for viewers who shouldn't see it.
+//   3. Redacts fields per role BEFORE responding (server-side enforcement)
 
 const {
   resolveRange,
-  computeEvaluationTeamBoard,
-  computeEvaluationPersonBoard,
+  computeSuperAdminTeamBoard,
+  computeSuperAdminPersonBoard,
+  computeIntraTeamMemberBoard,
   computeForumTeamBoard,
+  getSuperAdminTeamReference,
+  getSuperAdminIndividualReference,
+  upsertSuperAdminTeamEvaluations,
+  deleteSuperAdminTeamEvaluation,
+  upsertSuperAdminIndividualEvaluations,
+  deleteSuperAdminIndividualEvaluation,
   computeMySummary,
 } = require("../services/leaderboardService");
 
@@ -26,26 +28,21 @@ const isAdmin = (u) => u?.role === "admin";
 const isAdminTier = (u) => isSuperAdmin(u) || isAdmin(u);
 const isLeader = (u) => u?.role === "leader";
 
-// ─── Redactors ─────────────────────────────────────────────
-// Each redactor takes the full board and returns what the caller is
-// allowed to see. Field names in the response stay the same across
-// roles so the frontend doesn't have to branch on shape — it just sees
-// null where a field is not permitted, and the UI omits those cells.
-
-const redactTeamBoardForAdmin = (board) => board; // full data
+// ─── Team Board Redactors ──────────────────────────────────
+const redactTeamBoardForAdmin = (board, user) => {
+  const myTeamId = user.team ? user.team.toString() : null;
+  return board.map((row) => ({
+    ...row,
+    isMyTeam: Boolean(myTeamId && row.teamId === myTeamId),
+  }));
+};
 
 const redactTeamBoardForLeader = (board, user) => {
   const myTeamId = user.team ? user.team.toString() : null;
   return board.map((row) => {
-    const isMine = row.teamId && row.teamId === myTeamId;
+    const isMine = Boolean(row.teamId && row.teamId === myTeamId);
     return {
       ...row,
-      // Leaders see everyone's rank and score, but not the private
-      // details (best-performer identity, first-submission time) for
-      // teams other than their own.
-      // Best performers are public recognition for leaders.
-      bestPerformerName: row.bestPerformerName,
-      bestPerformerScore: row.bestPerformerScore,
       firstSubmission: null,
       isMyTeam: isMine,
     };
@@ -55,103 +52,135 @@ const redactTeamBoardForLeader = (board, user) => {
 const redactTeamBoardForEmployee = (board, user) => {
   const myTeamId = user.team ? user.team.toString() : null;
   return board.map((row) => {
-    const isMine = row.teamId && row.teamId === myTeamId;
+    const isMine = Boolean(row.teamId && row.teamId === myTeamId);
     return {
       rank: row.rank,
       teamId: row.teamId,
       teamName: row.teamName,
-      // Public metric only — the headline number that makes the board
-      // meaningful. No per-member details, no best-performer identity.
+      department: row.department,
       averageScore:
         row.averageScore !== undefined ? row.averageScore : row.compositeScore,
-      // Employees also see who topped their OWN team.
-      bestPerformerName: isMine ? row.bestPerformerName : undefined,
-      bestPerformerScore: isMine ? row.bestPerformerScore : undefined,
+      officialScore: row.officialScore,
+      scoringMode: row.scoringMode,
+      evaluatedByName: row.evaluatedByName,
       memberCount: row.memberCount ?? undefined,
       meetingsHeld: row.meetingsHeld ?? undefined,
+      source: row.source,
       isMyTeam: isMine,
     };
   });
 };
 
-const redactPersonBoardForAdmin = (board) => board; // full data
+// ─── Person Board Redactors (Official Super Admin) ─────────
+const redactOfficialPersonBoardForAdmin = (board) => board;
 
-// Employees see the ranking (rank, name, team, average) for everyone, with
-// their own teammates flagged. Per-member detail stays with leaders/admins.
-const redactPersonBoardForEmployee = (board, myTeamName) =>
+const redactOfficialPersonBoardForLeader = (board, myTeamId, myTeamName) =>
+  board.map((row) => {
+    const isMine =
+      (myTeamId && row.teamId === myTeamId) ||
+      (myTeamName && row.teamName === myTeamName);
+    return isMine
+      ? { ...row, isMyTeam: true }
+      : {
+          rank: row.rank,
+          userId: row.userId,
+          name: row.name,
+          teamName: row.teamName,
+          averageScore: row.averageScore,
+          officialScore: row.officialScore,
+          badge: row.badge,
+          source: row.source,
+          isMyTeam: false,
+        };
+  });
+
+const redactOfficialPersonBoardForEmployee = (board, myTeamId, myTeamName) =>
   board.map((row) => ({
     rank: row.rank,
     name: row.name,
     teamName: row.teamName,
     averageScore: row.averageScore,
-    isMyTeam: !!myTeamName && row.teamName === myTeamName,
+    officialScore: row.officialScore,
+    badge: row.badge,
+    source: row.source,
+    isMyTeam: Boolean(
+      (myTeamId && row.teamId === myTeamId) ||
+        (myTeamName && row.teamName === myTeamName),
+    ),
   }));
 
-const redactPersonBoardForLeader = (board, user, resolvedTeamName) => {
-  // req.user.team is an un-populated ObjectId, so the name has to be
-  // resolved by the caller (previously this was always undefined, which
-  // meant leaders never got full rows for their own team).
-  const myTeamName = resolvedTeamName || user.team?.name;
-  return board.map((row) => {
-    // Leaders see full rows for members of their own team (matched by
-    // team name, which is the only team identifier PersonBoard carries).
-    // Everyone else gets a stripped row: name + score + rank only.
-    const isMine = myTeamName && row.teamName === myTeamName;
-    return isMine
-      ? { ...row, isMyTeam: true }
-      : {
-          rank: row.rank,
-          name: row.name,
-          teamName: row.teamName,
-          averageScore: row.averageScore,
-          isMyTeam: false,
-        };
+// ─── Intra-Team Redactors ──────────────────────────────────
+const redactIntraTeamGroups = (groups, user, myTeamId, myTeamName) => {
+  const adminTier = isAdminTier(user);
+  const leader = isLeader(user);
+
+  return groups.map((group) => {
+    const isMyTeam = Boolean(
+      (myTeamId && group.teamId === myTeamId) ||
+        (myTeamName && group.teamName === myTeamName),
+    );
+
+    const members = group.members.map((m) => {
+      if (adminTier || (leader && isMyTeam)) {
+        return { ...m, isMyTeam };
+      }
+      return {
+        teamRank: m.teamRank,
+        name: m.name,
+        teamId: m.teamId,
+        teamName: m.teamName,
+        averageScore: m.averageScore,
+        isMyTeam,
+      };
+    });
+
+    return {
+      ...group,
+      isMyTeam,
+      members,
+    };
   });
 };
 
 // ─── Handlers ──────────────────────────────────────────────
 
-// GET /api/leaderboard/teams?source=evaluation|forum&from&to&limit
+// GET /api/leaderboard/teams?source=superadmin|forum&from&to&limit
+// Note: legacy `source=evaluation` also maps to `superadmin` so team rankings
+// are never driven by biased team-leader self/member averages.
 const getTeamLeaderboard = async (req, res) => {
   try {
-    const { source = "evaluation" } = req.query;
+    const rawSource = req.query.source || "superadmin";
+    const source = rawSource === "evaluation" ? "superadmin" : rawSource;
     const { from, to } = resolveRange(req.query);
     const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
 
     let board;
-    if (source === "evaluation") {
-      board = await computeEvaluationTeamBoard({ from, to });
+    if (source === "superadmin") {
+      board = await computeSuperAdminTeamBoard({ from, to });
     } else if (source === "forum") {
       board = await computeForumTeamBoard({ from, to });
     } else {
       return res.status(400).json({
         success: false,
-        message: "source must be 'evaluation' or 'forum'",
+        message: "source must be 'superadmin' or 'forum'",
       });
     }
 
-    // Apply limit AFTER redaction, so a leader sees the top N of what
-    // they're allowed to see (their own team may be rank 47 of 50).
     let visible;
     if (isAdminTier(req.user)) {
-      visible = redactTeamBoardForAdmin(board);
+      visible = redactTeamBoardForAdmin(board, req.user);
     } else if (isLeader(req.user)) {
       visible = redactTeamBoardForLeader(board, req.user);
     } else {
       visible = redactTeamBoardForEmployee(board, req.user);
     }
 
-    // Always include the caller's own team row, even if it's outside the
-    // limit — the UI highlights it, and hiding it would be confusing.
     const myTeamId = req.user.team ? req.user.team.toString() : null;
     const myRow = myTeamId
       ? visible.find((r) => r.teamId === myTeamId) || null
       : null;
 
     const trimmed = visible.slice(0, limit);
-
-    // If my team's row got cut off by the limit, append it at the end
-    // with a flag so the client can render it in a "your team" strip.
     if (myRow && !trimmed.find((r) => r.teamId === myTeamId)) {
       trimmed.push({ ...myRow, outsideTop: true });
     }
@@ -170,44 +199,62 @@ const getTeamLeaderboard = async (req, res) => {
   }
 };
 
-// GET /api/leaderboard/people?source=evaluation&from&to&limit
-// Currently only the evaluation source produces a person board. The
-// `source` param is accepted for symmetry with the teams board and for
-// the day we add forum-person tracking.
+// GET /api/leaderboard/people?mode=superadmin|intra-team&from&to&limit&teamId&teamName
 const getPersonLeaderboard = async (req, res) => {
   try {
-    const { source = "evaluation" } = req.query;
-
-    if (source !== "evaluation") {
+    const mode = req.query.mode || "superadmin";
+    if (mode !== "superadmin" && mode !== "intra-team") {
       return res.status(400).json({
         success: false,
-        message:
-          "The individual leaderboard is only available for source=evaluation today.",
+        message: "mode must be 'superadmin' or 'intra-team'",
       });
     }
 
-    // Everyone can see the individual ranking; how much detail comes
-    // through depends on the role (see the redactors above).
+    const myTeamId = req.user.team ? req.user.team.toString() : null;
     let myTeamName = null;
-    if (req.user.team) {
-      const teamDoc = await Team.findById(req.user.team).select("name").lean();
+    if (myTeamId) {
+      const teamDoc = await Team.findById(myTeamId).select("name").lean();
       myTeamName = teamDoc?.name || null;
     }
 
     const { from, to } = resolveRange(req.query);
-    const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
+    const limit = Math.min(parseInt(req.query.limit, 10) || 100, 250);
 
-    const board = await computeEvaluationPersonBoard({ from, to });
+    if (mode === "intra-team") {
+      const teamGroups = await computeIntraTeamMemberBoard({
+        from,
+        to,
+        teamId: req.query.teamId || null,
+        teamName: req.query.teamName || null,
+      });
+      const visibleGroups = redactIntraTeamGroups(
+        teamGroups,
+        req.user,
+        myTeamId,
+        myTeamName,
+      );
 
+      return res.json({
+        success: true,
+        mode,
+        period: { from: from.toISOString(), to: to.toISOString() },
+        viewerRole: req.user.role,
+        teamGroups: visibleGroups,
+        totalTeams: visibleGroups.length,
+        totalPeople: visibleGroups.reduce((s, g) => s + g.members.length, 0),
+      });
+    }
+
+    const board = await computeSuperAdminPersonBoard({ from, to });
     const visible = isAdminTier(req.user)
-      ? redactPersonBoardForAdmin(board)
+      ? redactOfficialPersonBoardForAdmin(board)
       : isLeader(req.user)
-        ? redactPersonBoardForLeader(board, req.user, myTeamName)
-        : redactPersonBoardForEmployee(board, myTeamName);
+        ? redactOfficialPersonBoardForLeader(board, myTeamId, myTeamName)
+        : redactOfficialPersonBoardForEmployee(board, myTeamId, myTeamName);
 
     res.json({
       success: true,
-      source,
+      mode,
       period: { from: from.toISOString(), to: to.toISOString() },
       viewerRole: req.user.role,
       people: visible.slice(0, limit),
@@ -220,30 +267,33 @@ const getPersonLeaderboard = async (req, res) => {
 };
 
 // GET /api/leaderboard/celebration
-// One tiny payload for the Dashboard banner. Returns just the top team
-// for the current month, no per-member detail. Public to every role.
+// Current month's top team exclusively from Super Admin published team evaluations.
 const getCelebration = async (req, res) => {
   try {
-    const { from, to } = resolveRange(); // locked to current month for the banner
-    const board = await computeEvaluationTeamBoard({ from, to });
+    const { from, to } = resolveRange();
+    const board = await computeSuperAdminTeamBoard({ from, to });
     const top = board[0] || null;
 
     res.json({
       success: true,
       period: { from: from.toISOString(), to: to.toISOString() },
+      evaluatedBySuperAdmin: Boolean(top),
       topTeam: top
         ? {
             teamId: top.teamId,
             teamName: top.teamName,
-            averageScore: top.averageScore,
+            averageScore: top.officialScore,
+            officialScore: top.officialScore,
             memberCount: top.memberCount,
+            evaluatedByName: top.evaluatedByName,
           }
         : null,
       runnerUp: board[1]
         ? {
             teamId: board[1].teamId,
             teamName: board[1].teamName,
-            averageScore: board[1].averageScore,
+            averageScore: board[1].officialScore,
+            officialScore: board[1].officialScore,
           }
         : null,
     });
@@ -254,8 +304,6 @@ const getCelebration = async (req, res) => {
 };
 
 // GET /api/leaderboard/me
-// Self-service. Any authenticated user can call it. Returns their own
-// scores + team position, never anyone else's.
 const getMyPerformance = async (req, res) => {
   try {
     const { from, to } = resolveRange(req.query);
@@ -281,9 +329,175 @@ const getMyPerformance = async (req, res) => {
   }
 };
 
+// ─── Super Admin Evaluation Endpoints ──────────────────────
+
+// GET /api/leaderboard/superadmin/teams?from&to
+const getSuperAdminTeamScoringData = async (req, res) => {
+  try {
+    const { from, to } = resolveRange(req.query);
+    const data = await getSuperAdminTeamReference({ from, to });
+    res.json({
+      success: true,
+      period: { from: from.toISOString(), to: to.toISOString() },
+      ...data,
+    });
+  } catch (error) {
+    console.error("getSuperAdminTeamScoringData error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// POST /api/leaderboard/superadmin/teams
+const saveSuperAdminTeamEvaluations = async (req, res) => {
+  try {
+    const { from, to } = resolveRange({
+      from: req.body.from || req.query.from,
+      to: req.body.to || req.query.to,
+    });
+    const evaluations = Array.isArray(req.body.evaluations)
+      ? req.body.evaluations
+      : [];
+    const status = req.body.status === "draft" ? "draft" : "published";
+
+    if (evaluations.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide at least one team evaluation.",
+      });
+    }
+
+    const savedCount = await upsertSuperAdminTeamEvaluations({
+      from,
+      to,
+      evaluations,
+      status,
+      evaluator: req.user,
+    });
+
+    const data = await getSuperAdminTeamReference({ from, to });
+    res.json({
+      success: true,
+      savedCount,
+      status,
+      period: { from: from.toISOString(), to: to.toISOString() },
+      ...data,
+    });
+  } catch (error) {
+    console.error("saveSuperAdminTeamEvaluations error:", error);
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// DELETE /api/leaderboard/superadmin/teams/:teamId?from&to
+const removeSuperAdminTeamEvaluation = async (req, res) => {
+  try {
+    const { from, to } = resolveRange(req.query);
+    const removed = await deleteSuperAdminTeamEvaluation({
+      teamId: req.params.teamId,
+      from,
+      to,
+    });
+    if (!removed) {
+      return res.status(404).json({
+        success: false,
+        message: "Team evaluation not found for this period.",
+      });
+    }
+    res.json({ success: true, message: "Team evaluation cleared." });
+  } catch (error) {
+    console.error("removeSuperAdminTeamEvaluation error:", error);
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// GET /api/leaderboard/superadmin/people?from&to
+const getSuperAdminPeopleScoringData = async (req, res) => {
+  try {
+    const { from, to } = resolveRange(req.query);
+    const data = await getSuperAdminIndividualReference({ from, to });
+    res.json({
+      success: true,
+      period: { from: from.toISOString(), to: to.toISOString() },
+      ...data,
+    });
+  } catch (error) {
+    console.error("getSuperAdminPeopleScoringData error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// POST /api/leaderboard/superadmin/people
+const saveSuperAdminIndividualEvaluations = async (req, res) => {
+  try {
+    const { from, to } = resolveRange({
+      from: req.body.from || req.query.from,
+      to: req.body.to || req.query.to,
+    });
+    const evaluations = Array.isArray(req.body.evaluations)
+      ? req.body.evaluations
+      : [];
+    const status = req.body.status === "draft" ? "draft" : "published";
+
+    if (evaluations.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide at least one individual evaluation.",
+      });
+    }
+
+    const savedCount = await upsertSuperAdminIndividualEvaluations({
+      from,
+      to,
+      evaluations,
+      status,
+      evaluator: req.user,
+    });
+
+    const data = await getSuperAdminIndividualReference({ from, to });
+    res.json({
+      success: true,
+      savedCount,
+      status,
+      period: { from: from.toISOString(), to: to.toISOString() },
+      ...data,
+    });
+  } catch (error) {
+    console.error("saveSuperAdminIndividualEvaluations error:", error);
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// DELETE /api/leaderboard/superadmin/people/:userId?from&to
+const removeSuperAdminIndividualEvaluation = async (req, res) => {
+  try {
+    const { from, to } = resolveRange(req.query);
+    const removed = await deleteSuperAdminIndividualEvaluation({
+      userId: req.params.userId,
+      from,
+      to,
+    });
+    if (!removed) {
+      return res.status(404).json({
+        success: false,
+        message: "Individual evaluation not found for this period.",
+      });
+    }
+    res.json({ success: true, message: "Individual evaluation cleared." });
+  } catch (error) {
+    console.error("removeSuperAdminIndividualEvaluation error:", error);
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getTeamLeaderboard,
   getPersonLeaderboard,
   getCelebration,
   getMyPerformance,
+  getSuperAdminTeamScoringData,
+  saveSuperAdminTeamEvaluations,
+  removeSuperAdminTeamEvaluation,
+  getSuperAdminPeopleScoringData,
+  saveSuperAdminIndividualEvaluations,
+  removeSuperAdminIndividualEvaluation,
 };

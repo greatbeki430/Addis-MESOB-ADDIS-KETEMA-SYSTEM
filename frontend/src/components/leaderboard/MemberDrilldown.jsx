@@ -1,19 +1,19 @@
 // frontend/src/components/leaderboard/MemberDrilldown.jsx
 import { useEffect, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { FiX, FiStar, FiUsers, FiLoader, FiAlertCircle } from "react-icons/fi";
+import {
+  FiX,
+  FiStar,
+  FiUsers,
+  FiLoader,
+  FiAlertCircle,
+  FiInfo,
+} from "react-icons/fi";
 import { useLanguage } from "../../hooks/useLanguage";
 import { leaderboardAPI } from "../../services/api";
 import { C, F, SPACING, FONT_SIZES, radius } from "../../styles/theme";
 
 const BAR_PADDING = `${SPACING.md} ${SPACING.lg}`;
-
-// Normalize a team name for comparison — trim, lowercase, collapse
-// internal whitespace. Two strings that differ only in these ways
-// should match. Anything more exotic than that and we'd have to change
-// the schema; this covers the realistic cases (extra spaces, casing).
-const normalizeTeamName = (s) =>
-  (s || "").trim().toLowerCase().replace(/\s+/g, " ");
 
 const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
   const { t } = useLanguage();
@@ -28,28 +28,15 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
     setLoading(true);
     setError("");
     try {
-      // The person board is the source of truth for "who belongs to which
-      // team in this period". Each row already carries a teamName; some
-      // rows also carry a teamId when the underlying evaluation was saved
-      // with a proper `team` ref. We filter by teamId when both sides have
-      // it, and fall back to a normalized name comparison otherwise.
-      const params = { source: "evaluation" };
+      const params = { mode: "intra-team" };
+      if (teamId) params.teamId = teamId;
+      if (teamName) params.teamName = teamName;
       if (periodFrom) params.from = periodFrom;
       if (periodTo) params.to = periodTo;
+
       const res = await leaderboardAPI.getPersonLeaderboard(params);
-      const all = res.data.people || [];
-
-      const targetName = normalizeTeamName(teamName);
-      const filtered = all.filter((p) => {
-        // Preferred: match on teamId when available on both sides.
-        if (teamId && p.teamId) {
-          return String(p.teamId) === String(teamId);
-        }
-        // Fallback: normalized name comparison.
-        return normalizeTeamName(p.teamName) === targetName;
-      });
-
-      setMembers(filtered);
+      const groups = res.data.teamGroups || [];
+      setMembers(groups[0]?.members || []);
     } catch (e) {
       setError(
         e?.response?.data?.message ||
@@ -66,7 +53,6 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
     return () => clearTimeout(timer);
   }, [load]);
 
-  // Close on Escape
   useEffect(() => {
     const handler = (e) => {
       if (e.key === "Escape") onClose();
@@ -75,14 +61,12 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
     return () => window.removeEventListener("keydown", handler);
   }, [onClose]);
 
-  // Re-sort the filtered members by average score so the numbers shown
-  // inside the drill-down are the team's own ranking, not the
-  // organization-wide ranking. A person who is #12 globally might be #2
-  // on their team; the drill-down should show #2.
   const ranked = [...members].sort((a, b) => {
+    if (typeof a.teamRank === "number" && typeof b.teamRank === "number") {
+      return a.teamRank - b.teamRank;
+    }
     if (b.averageScore !== a.averageScore)
       return b.averageScore - a.averageScore;
-    if (b.bestScore !== a.bestScore) return b.bestScore - a.bestScore;
     return a.name.localeCompare(b.name);
   });
 
@@ -118,7 +102,6 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
           fontFamily: F.sans,
         }}
       >
-        {/* Header */}
         <div
           style={{
             display: "flex",
@@ -173,7 +156,8 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
                   marginTop: 2,
                 }}
               >
-                {t("leaderboard.memberBreakdown") || "Member breakdown"}
+                {t("leaderboard.memberBreakdown") ||
+                  "Within-Team Member Breakdown"}
               </div>
             </div>
           </div>
@@ -191,20 +175,11 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
               color: C.muted,
               cursor: "pointer",
             }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = C.bg;
-              e.currentTarget.style.color = C.dark;
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "transparent";
-              e.currentTarget.style.color = C.muted;
-            }}
           >
             <FiX size={18} />
           </button>
         </div>
 
-        {/* Body */}
         <div
           style={{
             flex: 1,
@@ -215,6 +190,26 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
             gap: 8,
           }}
         >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 8,
+              padding: "8px 12px",
+              borderRadius: radius.md,
+              background: C.bg,
+              color: C.muted,
+              fontSize: FONT_SIZES.tiny,
+              marginBottom: 4,
+            }}
+          >
+            <FiInfo size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>
+              {t("leaderboard.memberBreakdownNote") ||
+                "Scores below come from internal team evaluations and reflect rank within this team only."}
+            </span>
+          </div>
+
           {loading && (
             <div
               style={{
@@ -277,14 +272,14 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
           {!loading &&
             !error &&
             ranked.map((m, idx) => {
-              const localRank = idx + 1;
+              const localRank = m.teamRank || idx + 1;
               const medal =
                 localRank === 1
                   ? C.gold
                   : localRank === 2
                     ? "#9AA6A0"
                     : localRank === 3
-                      ? C.clay || "#B5542E"
+                      ? "#B5542E"
                       : C.border;
               return (
                 <div
@@ -332,24 +327,26 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
                     >
                       {m.name}
                     </div>
-                    <div
-                      style={{
-                        fontSize: FONT_SIZES.tiny,
-                        color: C.muted,
-                        marginTop: 2,
-                      }}
-                    >
-                      {m.evaluationCount}{" "}
-                      {m.evaluationCount === 1
-                        ? t("leaderboard.eval") || "eval"
-                        : t("leaderboard.evals") || "evals"}
-                      {typeof m.bestScore === "number" && (
-                        <>
-                          {" · "}
-                          {t("leaderboard.best") || "Best"}: {m.bestScore}
-                        </>
-                      )}
-                    </div>
+                    {typeof m.evaluationCount === "number" && (
+                      <div
+                        style={{
+                          fontSize: FONT_SIZES.tiny,
+                          color: C.muted,
+                          marginTop: 2,
+                        }}
+                      >
+                        {m.evaluationCount}{" "}
+                        {m.evaluationCount === 1
+                          ? t("leaderboard.eval") || "eval"
+                          : t("leaderboard.evals") || "evals"}
+                        {typeof m.bestScore === "number" && (
+                          <>
+                            {" · "}
+                            {t("leaderboard.best") || "Best"}: {m.bestScore}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div
                     style={{
@@ -367,7 +364,6 @@ const MemberDrilldown = ({ teamId, teamName, period, onClose }) => {
             })}
         </div>
 
-        {/* Footer */}
         <div
           style={{
             display: "flex",

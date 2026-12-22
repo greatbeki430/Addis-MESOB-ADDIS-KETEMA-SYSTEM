@@ -438,34 +438,46 @@ export const galleryAPI = {
 // ============================================================
 // LEADERBOARD API
 // ============================================================
+const buildQs = (params = {}) => {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(
+      ([, v]) => v !== undefined && v !== null && v !== "",
+    ),
+  ).toString();
+  return qs ? `?${qs}` : "";
+};
+
 export const leaderboardAPI = {
-  // Public to every role — current-month top team only. Used by the
-  // Dashboard celebration banner. Never carries per-member data.
+  // Public to every role — current-month top team only (Super Admin evaluated).
   getCelebration: () => api.get("/leaderboard/celebration"),
 
-  // Self-service — the caller's own scores + team position.
-  getMyPerformance: (params = {}) => {
-    const qs = new URLSearchParams(
-      Object.entries(params).filter(([, v]) => v !== undefined && v !== ""),
-    ).toString();
-    return api.get(`/leaderboard/me${qs ? `?${qs}` : ""}`);
-  },
+  // Self-service — caller's own official + internal scores & team position.
+  getMyPerformance: (params = {}) =>
+    api.get(`/leaderboard/me${buildQs(params)}`),
 
-  // Team board. source = "evaluation" | "forum". from/to = ISO dates.
-  getTeamLeaderboard: (params = {}) => {
-    const qs = new URLSearchParams(
-      Object.entries(params).filter(([, v]) => v !== undefined && v !== ""),
-    ).toString();
-    return api.get(`/leaderboard/teams${qs ? `?${qs}` : ""}`);
-  },
+  // Team board. source = "superadmin" (default) | "forum".
+  getTeamLeaderboard: (params = {}) =>
+    api.get(`/leaderboard/teams${buildQs(params)}`),
 
-  // Individual board — leader + admin only, enforced server-side.
-  getPersonLeaderboard: (params = {}) => {
-    const qs = new URLSearchParams(
-      Object.entries(params).filter(([, v]) => v !== undefined && v !== ""),
-    ).toString();
-    return api.get(`/leaderboard/people${qs ? `?${qs}` : ""}`);
-  },
+  // People board. mode = "superadmin" (default) | "intra-team".
+  getPersonLeaderboard: (params = {}) =>
+    api.get(`/leaderboard/people${buildQs(params)}`),
+
+  // Super Admin-only team evaluation workspace
+  getSuperAdminTeamScoring: (params = {}) =>
+    api.get(`/leaderboard/superadmin/teams${buildQs(params)}`),
+  saveSuperAdminTeamEvaluations: (payload) =>
+    api.post("/leaderboard/superadmin/teams", payload),
+  deleteSuperAdminTeamEvaluation: (teamId, params = {}) =>
+    api.delete(`/leaderboard/superadmin/teams/${teamId}${buildQs(params)}`),
+
+  // Super Admin-only individual evaluation workspace
+  getSuperAdminPeopleScoring: (params = {}) =>
+    api.get(`/leaderboard/superadmin/people${buildQs(params)}`),
+  saveSuperAdminIndividualEvaluations: (payload) =>
+    api.post("/leaderboard/superadmin/people", payload),
+  deleteSuperAdminIndividualEvaluation: (userId, params = {}) =>
+    api.delete(`/leaderboard/superadmin/people/${userId}${buildQs(params)}`),
 };
 
 // ============================================================

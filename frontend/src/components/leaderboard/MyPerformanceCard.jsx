@@ -8,13 +8,21 @@ import {
   FiTarget,
   FiLoader,
   FiAlertCircle,
+  FiShield,
 } from "react-icons/fi";
 import { useLanguage } from "../../hooks/useLanguage";
 import { useAuth } from "../../hooks/useAuth";
 import { leaderboardAPI } from "../../services/api";
 import { C, F, SPACING, FONT_SIZES, radius } from "../../styles/theme";
 
-const Stat = ({ icon, label, value, accent = C.primary, suffix = "" }) => (
+const Stat = ({
+  icon,
+  label,
+  value,
+  accent = C.primary,
+  suffix = "",
+  sub = "",
+}) => (
   <div
     style={{
       padding: "14px 16px",
@@ -77,6 +85,17 @@ const Stat = ({ icon, label, value, accent = C.primary, suffix = "" }) => (
           </span>
         )}
       </div>
+      {sub && (
+        <div
+          style={{
+            fontSize: 10,
+            color: C.muted,
+            marginTop: 2,
+          }}
+        >
+          {sub}
+        </div>
+      )}
     </div>
   </div>
 );
@@ -162,17 +181,17 @@ const MyPerformanceCard = ({ period, refreshKey }) => {
 
   if (!data) return null;
 
+  const official = data.official;
   const evalAvg = data.evaluation?.averageScore;
+  const intraRank = data.evaluation?.intraTeamRank;
+  const intraSize = data.evaluation?.intraTeamSize;
   const forumAttended = data.forum?.meetingsAttended ?? 0;
   const forumLed = data.forum?.meetingsLed ?? 0;
   const teamRank = data.team?.rank;
   const teamSize = data.team?.boardSize;
+  const teamScore = data.team?.averageScore;
+  const pendingTeam = data.team?.pendingSuperAdmin;
 
-  // Team-context line: three cases, each with its own copy.
-  //   1. The user has a team → show the team name
-  //   2. The user is admin/superadmin → they typically aren't on a team;
-  //      "Viewing as Administrator" is clearer than "Not currently on a team"
-  //   3. Everyone else → the original "not on a team" message
   const teamLine = data.user?.teamName
     ? `${t("leaderboard.memberOf") || "Member of"} ${data.user.teamName}`
     : isAdminTier
@@ -217,6 +236,91 @@ const MyPerformanceCard = ({ period, refreshKey }) => {
         </div>
       </div>
 
+      {official && (
+        <div
+          style={{
+            padding: SPACING.md,
+            borderRadius: radius.lg,
+            background: `${C.purple}0b`,
+            border: `1px solid ${C.purple}33`,
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: SPACING.md,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: radius.md,
+                background: C.purple,
+                color: "#fff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <FiShield size={20} />
+            </div>
+            <div>
+              <div
+                style={{
+                  fontSize: FONT_SIZES.tiny,
+                  fontWeight: 700,
+                  color: C.purple,
+                  textTransform: "uppercase",
+                  letterSpacing: 0.4,
+                }}
+              >
+                {t("leaderboard.myOfficialScore") ||
+                  "Official Super Admin Score"}
+                {official.badge ? ` · ${official.badge}` : ""}
+              </div>
+              <div
+                style={{
+                  fontSize: FONT_SIZES.body,
+                  fontWeight: 700,
+                  color: C.dark,
+                  marginTop: 2,
+                }}
+              >
+                {t("leaderboard.myOfficialRank") || "Org-Wide Official Rank"}: #
+                {official.rank} / {official.boardSize}
+              </div>
+              {official.remarks && (
+                <div
+                  style={{
+                    fontSize: FONT_SIZES.tiny,
+                    color: C.muted,
+                    marginTop: 2,
+                  }}
+                >
+                  “{official.remarks}”
+                </div>
+              )}
+            </div>
+          </div>
+          <div
+            style={{
+              fontFamily: F.mono,
+              fontSize: 26,
+              fontWeight: 900,
+              color: C.purple,
+            }}
+          >
+            {official.score}
+            <span style={{ fontSize: FONT_SIZES.small, color: C.muted }}>
+              {" "}
+              / 100
+            </span>
+          </div>
+        </div>
+      )}
+
       <div
         style={{
           display: "grid",
@@ -227,14 +331,19 @@ const MyPerformanceCard = ({ period, refreshKey }) => {
       >
         <Stat
           icon={<FiStar size={18} />}
-          label={t("leaderboard.myAvgScore") || "My Avg Evaluation"}
+          label={t("leaderboard.myAvgScore") || "Internal Team Eval Avg"}
           value={evalAvg !== null && evalAvg !== undefined ? evalAvg : "—"}
           suffix={evalAvg !== null && evalAvg !== undefined ? "/ 100" : ""}
+          sub={
+            intraRank && intraSize
+              ? `${t("leaderboard.myIntraTeamRank") || "Rank Within Team"}: #${intraRank} / ${intraSize}`
+              : ""
+          }
           accent={C.primary}
         />
         <Stat
           icon={<FiAward size={18} />}
-          label={t("leaderboard.myBest") || "My Best Score"}
+          label={t("leaderboard.myBest") || "Internal Best Score"}
           value={data.evaluation?.bestScore ?? "—"}
           suffix={data.evaluation?.bestScore ? "/ 100" : ""}
           accent={C.gold}
@@ -254,10 +363,26 @@ const MyPerformanceCard = ({ period, refreshKey }) => {
         {teamRank && teamSize ? (
           <Stat
             icon={<FiUsers size={18} />}
-            label={t("leaderboard.teamRank") || "Team Rank"}
+            label={t("leaderboard.teamRank") || "Official Team Rank"}
             value={`#${teamRank}`}
             suffix={`/ ${teamSize}`}
+            sub={
+              teamScore !== null && teamScore !== undefined
+                ? `${t("leaderboard.teamScoreLabel") || "Official Team Score"}: ${teamScore} / 100`
+                : ""
+            }
             accent={C.primary}
+          />
+        ) : pendingTeam ? (
+          <Stat
+            icon={<FiUsers size={18} />}
+            label={t("leaderboard.teamRank") || "Official Team Rank"}
+            value="—"
+            sub={
+              t("leaderboard.pendingSuperAdminTeam") ||
+              "Pending Super Admin evaluation"
+            }
+            accent={C.muted}
           />
         ) : null}
       </div>
@@ -272,7 +397,7 @@ const MyPerformanceCard = ({ period, refreshKey }) => {
         }}
       >
         {t("leaderboard.selfPrivacyNote") ||
-          "Only you can see these numbers. Team rankings are visible to everyone; individual scores are not."}
+          "Only you can see your personal numbers. Official Team & Org-Wide rankings are evaluated by the Super Admin to prevent team-leader scoring bias."}
       </p>
     </div>
   );

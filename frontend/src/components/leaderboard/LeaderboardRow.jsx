@@ -1,10 +1,9 @@
 // frontend/src/components/leaderboard/LeaderboardRow.jsx
 import { useState } from "react";
-import { FiAward, FiStar, FiUsers } from "react-icons/fi";
+import { FiAward, FiStar, FiUsers, FiShield, FiMessageSquare } from "react-icons/fi";
 import { useLanguage } from "../../hooks/useLanguage";
 import { C, F, SPACING, FONT_SIZES, radius } from "../../styles/theme";
 
-// ─── Medal palettes for the top 3 ──────────────────────────
 const MEDALS = {
   1: { color: "#C89B3C", label: "1", ring: "#E4C878" },
   2: { color: "#9AA6A0", label: "2", ring: "#C0C8C4" },
@@ -48,7 +47,11 @@ const LeaderboardRow = ({
   teamName,
   score,
   scoreLabel,
+  scoreSuffix = "",
   metaLine,
+  badge = "",
+  remarks = "",
+  verifiedBySuperAdmin = false,
   bestPerformerName,
   bestPerformerScore,
   isMyTeam = false,
@@ -83,10 +86,8 @@ const LeaderboardRow = ({
         cursor: interactive ? "pointer" : "default",
       }}
     >
-      {/* Rank badge */}
       <RankBadge rank={rank} />
 
-      {/* Identity block */}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div
           style={{
@@ -149,6 +150,44 @@ const LeaderboardRow = ({
               {teamName}
             </span>
           )}
+
+          {badge && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "2px 8px",
+                borderRadius: radius.pill,
+                background: `${C.gold}28`,
+                color: C.dark,
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              <FiStar size={10} style={{ color: C.orange }} />
+              {badge}
+            </span>
+          )}
+
+          {verifiedBySuperAdmin && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "2px 8px",
+                borderRadius: radius.pill,
+                background: `${C.purple}12`,
+                color: C.purple,
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              <FiShield size={10} />
+              {t("leaderboard.superAdminEvalLabel") || "Super Admin"}
+            </span>
+          )}
         </div>
 
         {metaLine && (
@@ -167,7 +206,29 @@ const LeaderboardRow = ({
           </div>
         )}
 
-        {/* Best performer chip — only shown when the row carries the data */}
+        {remarks && (
+          <div
+            style={{
+              fontSize: FONT_SIZES.tiny,
+              color: C.dark,
+              marginTop: 5,
+              padding: "4px 8px",
+              borderRadius: radius.sm,
+              background: C.cardBg,
+              borderLeft: `2px solid ${C.purple}`,
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 6,
+            }}
+          >
+            <FiMessageSquare
+              size={11}
+              style={{ color: C.purple, marginTop: 2, flexShrink: 0 }}
+            />
+            <span style={{ lineHeight: 1.4 }}>{remarks}</span>
+          </div>
+        )}
+
         {bestPerformerName && (
           <div
             style={{
@@ -195,7 +256,6 @@ const LeaderboardRow = ({
         )}
       </div>
 
-      {/* Score block */}
       <div style={{ textAlign: "right", flexShrink: 0 }}>
         <div
           style={{
@@ -207,6 +267,18 @@ const LeaderboardRow = ({
           }}
         >
           {typeof score === "number" ? score : score}
+          {scoreSuffix && (
+            <span
+              style={{
+                fontSize: FONT_SIZES.tiny,
+                color: C.muted,
+                fontWeight: 600,
+                marginLeft: 2,
+              }}
+            >
+              {scoreSuffix}
+            </span>
+          )}
         </div>
         {scoreLabel && (
           <div

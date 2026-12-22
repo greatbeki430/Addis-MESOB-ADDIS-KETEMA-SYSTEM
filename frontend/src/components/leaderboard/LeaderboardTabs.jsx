@@ -10,6 +10,7 @@ const TAB_ACCENTS = {
   teams: { base: C.primary, soft: `${C.primary}14` },
   people: { base: C.gold, soft: `${C.gold}22` },
   me: { base: C.light, soft: `${C.light}14` },
+  evaluate: { base: C.purple, soft: `${C.purple}14` },
 };
 
 const accentFor = (key) =>

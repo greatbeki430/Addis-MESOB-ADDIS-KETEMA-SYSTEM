@@ -94,9 +94,29 @@ const LeaderboardCelebrationBanner = () => {
             textTransform: "uppercase",
             letterSpacing: 0.6,
             marginBottom: 2,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
           }}
         >
-          {t("leaderboard.celebrationLabel") || "Best Team of the Month"}
+          <span>
+            {t("leaderboard.celebrationLabel") || "Best Team of the Month"}
+          </span>
+          {data.evaluatedBySuperAdmin && (
+            <span
+              style={{
+                padding: "1px 7px",
+                borderRadius: radius.pill,
+                background: `${C.purple}14`,
+                color: C.purple,
+                fontSize: 9,
+                fontWeight: 700,
+              }}
+            >
+              {t("leaderboard.celebrationVerified") || "Verified by Super Admin"}
+            </span>
+          )}
         </div>
         <div
           style={{

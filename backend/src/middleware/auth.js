@@ -79,6 +79,18 @@ const leaderOrAdmin = (req, res, next) => {
   }
 };
 
+// Super Admin only
+const superAdmin = (req, res, next) => {
+  if (req.user && req.user.role === "superadmin") {
+    next();
+  } else {
+    res.status(403).json({
+      message: "Not authorized. Super Admin access required.",
+      code: "INSUFFICIENT_ROLE",
+    });
+  }
+};
+
 // Super Admin or Admin
 const adminOrSuperAdmin = (req, res, next) => {
   if (
@@ -129,6 +141,7 @@ module.exports = {
   protect,
   admin,
   leaderOrAdmin,
+  superAdmin,
   adminOrSuperAdmin,
   goldenMondayAdminOrAbove,
   anyRole,
