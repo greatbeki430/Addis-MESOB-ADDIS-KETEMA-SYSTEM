@@ -52,11 +52,18 @@ const TeamLeaderboard = ({
       setPeriodFrom(res.data.period?.from || "");
       setPeriodTo(res.data.period?.to || "");
     } catch (e) {
-      setError(
-        e?.response?.data?.message ||
-          t("leaderboard.loadError") ||
-          "Failed to load leaderboard.",
-      );
+      const serverMsg = e?.response?.data?.message || "";
+      if (serverMsg.includes("source must be 'evaluation'")) {
+        setError(
+          "The backend API is still running an older version that does not yet support Super Admin team rankings. Please wait for the backend deployment to finish and click Retry.",
+        );
+      } else {
+        setError(
+          serverMsg ||
+            t("leaderboard.loadError") ||
+            "Failed to load leaderboard.",
+        );
+      }
     } finally {
       setLoading(false);
     }

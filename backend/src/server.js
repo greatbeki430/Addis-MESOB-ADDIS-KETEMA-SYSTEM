@@ -221,6 +221,7 @@ app.get("/", (req, res) => {
       "golden-monday": "/api/golden-monday",
       departments: "/api/departments",
       notifications: "/api/notifications",
+      leaderboard: "/api/leaderboard",
       "telegram-webhook": "/api/telegram/webhook",
     },
   });

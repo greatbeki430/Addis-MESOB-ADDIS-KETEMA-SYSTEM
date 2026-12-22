@@ -236,11 +236,17 @@ const SuperAdminEvaluationPanel = ({
       setTeamDrafts(initialDrafts);
       if (detectedMode) setScoringMode(detectedMode);
     } catch (e) {
-      setTeamsError(
-        e?.response?.data?.message ||
-          t("leaderboard.loadError") ||
-          "Failed to load team scoring workspace.",
-      );
+      if (e?.response?.status === 404) {
+        setTeamsError(
+          "Super Admin scoring endpoint (/api/leaderboard/superadmin/teams) returned 404. The backend server is still running an older build — please deploy the latest backend.",
+        );
+      } else {
+        setTeamsError(
+          e?.response?.data?.message ||
+            t("leaderboard.loadError") ||
+            "Failed to load team scoring workspace.",
+        );
+      }
     } finally {
       setTeamsLoading(false);
     }
@@ -277,11 +283,17 @@ const SuperAdminEvaluationPanel = ({
       }
       setPeopleDrafts(initialDrafts);
     } catch (e) {
-      setPeopleError(
-        e?.response?.data?.message ||
-          t("leaderboard.loadError") ||
-          "Failed to load individual scoring workspace.",
-      );
+      if (e?.response?.status === 404) {
+        setPeopleError(
+          "Super Admin scoring endpoint (/api/leaderboard/superadmin/people) returned 404. The backend server is still running an older build — please deploy the latest backend.",
+        );
+      } else {
+        setPeopleError(
+          e?.response?.data?.message ||
+            t("leaderboard.loadError") ||
+            "Failed to load individual scoring workspace.",
+        );
+      }
     } finally {
       setPeopleLoading(false);
     }
