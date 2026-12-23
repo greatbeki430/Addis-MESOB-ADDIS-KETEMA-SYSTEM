@@ -42,6 +42,20 @@ import {
   FiSquare,
   FiChevronLeft,
 } from "react-icons/fi";
+// ─── Session preview formatter ────────────────────────────────
+const cleanSessionPreview = (text = "") => {
+  return text
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/__(.*?)__/g, "$1")
+    .replace(/`{1,3}([^`]+)`{1,3}/g, "$1")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d+\.\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+};
 
 // ─── Glass panel style ────────────────────────────────────────
 const glass = {
@@ -1511,6 +1525,19 @@ export default function ChatbotWidget() {
                   }}
                 >
                   <FiList size={15} /> Past sessions
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      color: C.primary,
+                      background: `${C.primary}14`,
+                      padding: "3px 8px",
+                      borderRadius: 20,
+                      marginLeft: 3,
+                    }}
+                  >
+                    {sessions === null ? "…" : sessions.length}
+                  </span>
                 </span>
                 <FiRefreshCw
                   size={14}
@@ -1519,53 +1546,192 @@ export default function ChatbotWidget() {
                 />
               </div>
               {sessions === null ? (
-                <p
-                  style={{ fontSize: 12, color: C.muted, textAlign: "center" }}
-                >
-                  Loading…
-                </p>
-              ) : sessions.length === 0 ? (
-                <p
+                <div
                   style={{
-                    fontSize: 12,
-                    color: C.muted,
-                    textAlign: "center",
-                    padding: 20,
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: "55px 20px",
+                    gap: 12,
                   }}
                 >
-                  No past sessions yet.
-                </p>
+                  <FiRefreshCw
+                    size={25}
+                    color={C.primary}
+                    style={{ animation: "spin 1s linear infinite" }}
+                  />
+
+                  <span
+                    style={{
+                      fontSize: 12,
+                      color: C.muted,
+                      fontWeight: 500,
+                    }}
+                  >
+                    Loading your conversations…
+                  </span>
+                </div>
+              ) : sessions.length === 0 ? (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    textAlign: "center",
+                    padding: "55px 20px",
+                    color: C.muted,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 64,
+                      height: 64,
+                      borderRadius: 20,
+                      background: `${C.primary}12`,
+                      display: "grid",
+                      placeItems: "center",
+                      marginBottom: 16,
+                    }}
+                  >
+                    <FiMessageSquare size={28} color={C.primary} />
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 700,
+                      color: C.dark,
+                      marginBottom: 6,
+                    }}
+                  >
+                    No conversations yet
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: 12,
+                      lineHeight: 1.6,
+                      maxWidth: 230,
+                    }}
+                  >
+                    Your previous conversations will appear here. Start chatting
+                    with MESOB Assistant to build your conversation history.
+                  </div>
+                </div>
               ) : (
                 sessions.map((s) => (
                   <div
                     key={s._id}
                     onClick={() => switchSession(s._id)}
+                    onMouseEnter={(e) => {
+                      if (!s.isActive) {
+                        e.currentTarget.style.transform = "translateY(-2px)";
+                        e.currentTarget.style.boxShadow =
+                          "0 6px 16px rgba(15,23,42,0.09)";
+                        e.currentTarget.style.borderColor = C.primary;
+                      }
+                    }}
+                    onMouseLeave={(e) => {
+                      if (!s.isActive) {
+                        e.currentTarget.style.transform = "translateY(0)";
+                        e.currentTarget.style.boxShadow =
+                          "0 2px 7px rgba(15,23,42,0.04)";
+                        e.currentTarget.style.borderColor = C.border;
+                      }
+                    }}
                     style={{
-                      padding: "10px 12px",
-                      borderRadius: 10,
-                      marginBottom: 6,
+                      padding: "14px 14px",
+                      borderRadius: 14,
+                      marginBottom: 10,
                       cursor: "pointer",
-                      background: s.isActive ? C.bg : "#fff",
+                      background: s.isActive
+                        ? `linear-gradient(135deg, ${C.bg}, #FFFFFF)`
+                        : "#FFFFFF",
                       border: `1px solid ${s.isActive ? C.primary : C.border}`,
+                      borderLeft: `4px solid ${s.isActive ? C.primary : "transparent"}`,
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      transition: "background 0.15s",
+                      gap: 12,
+                      boxShadow: s.isActive
+                        ? `0 4px 14px ${C.primary}18`
+                        : "0 2px 7px rgba(15,23,42,0.04)",
+                      transition: "all 0.2s ease",
                     }}
                   >
-                    <div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
                       <div
                         style={{
-                          fontSize: 12.5,
-                          fontWeight: s.isActive ? 700 : 500,
-                          color: C.dark,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 7,
+                          marginBottom: 6,
                         }}
                       >
-                        {s.preview || "(empty)"} {s.isActive && "· active"}
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: s.isActive ? 700 : 600,
+                            color: C.dark,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            flex: 1,
+                          }}
+                        >
+                          {cleanSessionPreview(s.preview) || "New conversation"}
+                        </div>
+
+                        {s.isActive && (
+                          <span
+                            style={{
+                              fontSize: 9,
+                              fontWeight: 700,
+                              color: C.primary,
+                              background: `${C.primary}14`,
+                              padding: "3px 7px",
+                              borderRadius: 20,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            ACTIVE
+                          </span>
+                        )}
                       </div>
-                      <div style={{ fontSize: 10.5, color: C.muted }}>
-                        {new Date(s.updatedAt).toLocaleString()} ·{" "}
-                        {s.messageCount} messages
+
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: 8,
+                          fontSize: 10.5,
+                          color: C.muted,
+                        }}
+                      >
+                        <span
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          <FiClock size={11} />
+                          {new Date(s.updatedAt).toLocaleString()}
+                        </span>
+
+                        <span
+                          style={{
+                            background: C.bg,
+                            padding: "2px 7px",
+                            borderRadius: 20,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {s.messageCount} messages
+                        </span>
                       </div>
                     </div>
                     <FiChevronLeft
