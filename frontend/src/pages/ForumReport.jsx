@@ -61,6 +61,8 @@ import { useTimerBeep } from "../hooks/useTimerBeep";
 import { useFormDraft } from "../hooks/useFormDraft";
 import TeamSplitPanel from "../components/teams/TeamSplitPanel";
 import ConfirmModal from "../components/common/ConfirmModal";
+import { withWeeklyAgenda, stripWeeklyAgenda } from "../utils/agendaRotation";
+import WeeklyAgendaPanel from "../components/forum-report/WeeklyAgendaPanel";
 
 // ─── Synced Roster + Auto-translate + Completeness helpers ──
 import {
@@ -1772,7 +1774,7 @@ export default function ForumReport({
     () =>
       getMissingFields({
         mode: attendanceMode,
-        form,
+        form: { ...form, topics: withWeeklyAgenda(form.topics, form.date) },
         presentNames: attendance.presentNames,
         signers,
         aligned,
@@ -1804,7 +1806,7 @@ export default function ForumReport({
       attendanceMode,
       attendance: attendance.attendance,
       prevResults: form.prevResults.filter((p) => p.trim() !== ""),
-      topics: form.topics.filter((x) => x.trim() !== ""),
+      topics: withWeeklyAgenda(form.topics, form.date),
       explanation: form.explanation || "",
       gaps: form.gaps.filter((g) => g.trim() !== ""),
       agreements: form.agreements.filter((a) => a.trim() !== ""),
@@ -1934,7 +1936,8 @@ export default function ForumReport({
   // the report id so repeated saves update ONE report instead of creating a
   // new draft every time, plus the structured attendance / signatures.
   const handleAutoSave = useCallback(() => {
-    if (isReportLocked) return Promise.resolve(null);
+    if (isReportLocked || !hasReportContent(form))
+      return Promise.resolve(null);
     const payload = buildReportPayload();
     const session = sessionRef.current;
     const run = saveQueueRef.current
@@ -1972,7 +1975,7 @@ export default function ForumReport({
       });
     saveQueueRef.current = run;
     return run;
-  }, [buildReportPayload, tf, showToast, isReportLocked]);
+  }, [form, buildReportPayload, tf, showToast, isReportLocked]);
 
   // ─── Finalize on timer expiry ────────────────────────────────
   // • Report COMPLETE   → saved as completed (as before).
@@ -2649,10 +2652,13 @@ export default function ForumReport({
           Array.isArray(report.prevResults) && report.prevResults.length > 0
             ? report.prevResults
             : [""],
-        topics:
-          Array.isArray(report.topics) && report.topics.length > 0
-            ? report.topics
-            : [""],
+        topics: (() => {
+          const day = new Date(report.date || Date.now())
+            .toISOString()
+            .split("T")[0];
+          const extra = stripWeeklyAgenda(report.topics || [], day);
+          return extra.length > 0 ? extra : [""];
+        })(),
         explanation: report.explanation || "",
         gaps:
           Array.isArray(report.gaps) && report.gaps.length > 0
@@ -2848,7 +2854,7 @@ export default function ForumReport({
         title: `${tf("title", "Peer Forum Report")} - ${selectedTeam?.name || ""}`,
         date: form.date,
         attendees: attendance.presentNames,
-        topics: form.topics.filter((x) => x.trim()),
+        topics: withWeeklyAgenda(form.topics, form.date),
         explanation: form.explanation || "",
         gaps: form.gaps.filter((g) => g.trim()),
         agreements: form.agreements.filter((a) => a.trim()),
@@ -2896,7 +2902,7 @@ export default function ForumReport({
         title: `${tf("title", "Peer Forum Report")} - ${selectedTeam?.name || ""}`,
         date: form.date,
         attendees: attendance.presentNames,
-        topics: form.topics.filter((x) => x.trim()),
+        topics: withWeeklyAgenda(form.topics, form.date),
         explanation: form.explanation || "",
         gaps: form.gaps.filter((g) => g.trim()),
         agreements: form.agreements.filter((a) => a.trim()),
@@ -2961,6 +2967,7 @@ ${"=".repeat(50)}
       exportForumReportToPDF(
         {
           ...form,
+          topics: withWeeklyAgenda(form.topics, form.date),
           present: attendance.presentNames,
           absent: attendance.absent,
           signatures:
@@ -3252,9 +3259,9 @@ ${"=".repeat(50)}
                   title: `${tf("title", "Peer Forum Report")} - ${selectedTeam?.name || ""}`,
                   date: form.date,
                   attendees: attendance.presentNames,
-                  agenda: STANDING_AGENDAS_AM.join("; "),
+                  agenda: withWeeklyAgenda(form.topics, form.date).join("; "),
                   notes: [
-                    `Topics: ${form.topics.filter((x) => x.trim()).join("; ")}`,
+                    `Topics: ${withWeeklyAgenda(form.topics, form.date).join("; ")}`,
                     `Explanation: ${form.explanation}`,
                     `Gaps: ${form.gaps.filter((x) => x.trim()).join("; ")}`,
                     `Agreements: ${form.agreements.filter((x) => x.trim()).join("; ")}`,
@@ -3604,6 +3611,11 @@ ${"=".repeat(50)}
       </AIInsightBadge>
 
       <StandingAgendasPanel t={forumDict} />
+      <WeeklyAgendaPanel
+        date={form.date}
+        lang={currentLang}
+        canChangeDay={isAdmin}
+      />
 
       {/* Tabs (form | history | feed) */}
       <div
