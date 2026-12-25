@@ -16,8 +16,12 @@ const {
   adminOrSuperAdmin,
   leaderOrAdmin,
 } = require("../middleware/auth");
+const cache = require("../middleware/cache");
 
 const router = express.Router();
+
+// Clear cached service lists after any add, update, delete or import
+router.use(cache.clearOnWrite);
 
 // ✅ Configure multer for Excel file uploads
 const storage = multer.diskStorage({
@@ -59,7 +63,7 @@ const upload = multer({
 // ─── Routes ────────────────────────────────────────────────────
 
 // GET /api/services - Get all services (with pagination, search, filter)
-router.get("/", getServices);
+router.get("/", cache(300), getServices);
 
 // ⚠️ These write endpoints previously required only `protect` (any logged-in
 // user), meaning any employee could edit or delete the entire service

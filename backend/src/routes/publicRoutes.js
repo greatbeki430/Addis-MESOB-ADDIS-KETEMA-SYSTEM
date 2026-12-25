@@ -2,10 +2,11 @@
 const express = require("express");
 const router = express.Router();
 const Service = require("../models/Service");
+const cache = require("../middleware/cache");
 
 // GET /api/public/services - Public endpoint (no auth required)
 // Shows only active services for the landing page
-router.get("/services", async (req, res) => {
+router.get("/services", cache(300), async (req, res) => {
   try {
     const { page = 1, limit = 12, search, department } = req.query;
 
@@ -21,9 +22,9 @@ router.get("/services", async (req, res) => {
       ];
     }
 
-    // Department filter
+    // Department filter (matches either language)
     if (department && department !== "All") {
-      query.dept = department;
+      query.$and = [{ $or: [{ dept: department }, { deptEn: department }] }];
     }
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
@@ -53,11 +54,13 @@ router.get("/services", async (req, res) => {
 });
 
 // GET /api/public/services/departments - Get all departments for filter
-router.get("/services/departments", async (req, res) => {
+router.get("/services/departments", cache(300), async (req, res) => {
   try {
     // Get distinct departments from active services only
-    const departments = await Service.distinct("dept", { active: true });
-    const departmentsEn = await Service.distinct("deptEn", { active: true });
+    const [departments, departmentsEn] = await Promise.all([
+      Service.distinct("dept", { active: true }),
+      Service.distinct("deptEn", { active: true }),
+    ]);
 
     // Combine and deduplicate
     const allDepts = [...new Set([...departments, ...departmentsEn])].filter(
