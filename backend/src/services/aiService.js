@@ -350,7 +350,12 @@ const callGroq = async (
 };
 
 // ─── Gemini Vision Caller ─────────────────────────────────────
-const callGeminiVision = async (base64Data, mimeType, prompt, model = GEMINI_MODEL) => {
+const callGeminiVision = async (
+  base64Data,
+  mimeType,
+  prompt,
+  model = GEMINI_MODEL,
+) => {
   if (!geminiInitialized || !geminiClient) {
     throw new Error("Gemini client not initialized");
   }
@@ -379,7 +384,12 @@ const callGeminiVision = async (base64Data, mimeType, prompt, model = GEMINI_MOD
 };
 
 // ─── Groq Vision Caller ──────────────────────────────────────
-const callGroqVision = async (base64Data, mimeType, prompt, model = GROQ_VISION_MODEL) => {
+const callGroqVision = async (
+  base64Data,
+  mimeType,
+  prompt,
+  model = GROQ_VISION_MODEL,
+) => {
   if (!groqInitialized || !groqClient) {
     throw new Error("Groq client not initialized");
   }
@@ -406,7 +416,11 @@ const callGroqVision = async (base64Data, mimeType, prompt, model = GROQ_VISION_
       "Groq vision",
     );
     return {
-      text: response.choices[0]?.message?.content ?.replace(/<think>[\s\S]*?<\/think>/g, "") || "",
+      text:
+        response.choices[0]?.message?.content?.replace(
+          /<think>[\s\S]*?<\/think>/g,
+          "",
+        ) || "",
       provider: PROVIDERS.GROQ,
     };
   } catch (err) {
@@ -1124,13 +1138,18 @@ If you genuinely don't know something from the live data, say so and guide the u
           })),
         });
 
-        let response = await chat.sendMessage({ message: userMessage });
+        let response = await withTimeout(
+          chat.sendMessage({ message: userMessage }),
+          20000,
+          "Gemini tool chat",
+        );
         let fnCalls = response.functionCalls || [];
 
         let guard = 0;
         while (fnCalls.length > 0 && guard < 3) {
           guard++;
-          const parts = geminiModel === GEMINI_MODEL ? [{ text: "Tool results:" }] : [];
+          const parts =
+            geminiModel === GEMINI_MODEL ? [{ text: "Tool results:" }] : [];
           for (const call of fnCalls) {
             const result = await runChatToolCall(call.name, call.args, {
               _id: userContext._id,
@@ -1146,7 +1165,12 @@ If you genuinely don't know something from the live data, say so and guide the u
               },
             });
           }
-          response = await chat.sendMessage({ message: parts });
+          // response = await chat.sendMessage({ message: parts });
+          response = await withTimeout(
+            chat.sendMessage({ message: parts }),
+            20000,
+            "Gemini tool chat",
+          );
           fnCalls = response.functionCalls || [];
         }
 

@@ -133,13 +133,35 @@ const sendMessage = async (req, res) => {
     const uiLanguage = ["am", "en", "om"].includes(language) ? language : "am";
 
     // handleChatMessage resolves to { reply, followUps, data } — never throws.
-    const result = await handleChatMessage(
-      recentMessages,
-      message.trim(),
-      userContext,
-      dataContext,
-      uiLanguage,
-    );
+    // const result = await handleChatMessage(
+    //   recentMessages,
+    //   message.trim(),
+    //   userContext,
+    //   dataContext,
+    //   uiLanguage,
+    // );
+    let timer;
+    const result = await Promise.race([
+      handleChatMessage(
+        recentMessages,
+        message.trim(),
+        userContext,
+        dataContext,
+        uiLanguage,
+      ),
+      new Promise((resolve) => {
+        timer = setTimeout(
+          () =>
+            resolve({
+              reply: "The AI service is taking too long. Please try again.",
+              followUps: [],
+              data: null,
+            }),
+          60000,
+        );
+      }),
+    ]);
+    clearTimeout(timer);
 
     session.messages.push(
       { role: "user", content: message.trim() },
