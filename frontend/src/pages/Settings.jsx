@@ -46,6 +46,9 @@ import {
   FiRotateCcw,
   FiCamera,
 } from "react-icons/fi";
+import { useAuth } from "../hooks/useAuth";
+import { isAdminOrAbove } from "../utils/roles";
+import ForumScheduleSettings from "../components/forum-report/ForumScheduleSettings";
 import "./Settings.css";
 
 // ---------------------------------------------------------------------------
@@ -168,6 +171,13 @@ const TABS = [
     keywords: "about version support update reset",
   },
 ];
+
+const FORUM_TAB = {
+  id: "forum",
+  label: "Peer Forum",
+  icon: <FiClock size={17} />,
+  keywords: "peer forum day agenda schedule rotation",
+};
 
 const DEFAULT_SETTINGS = {
   language: "en",
@@ -485,6 +495,7 @@ const Modal = ({ title, onClose, children, footer, wide = false }) => (
 export default function Settings() {
   const { language, changeLanguage } = useLanguage();
   const { showToast } = useToast();
+  const { user } = useAuth();
 
   const [activeTab, setActiveTab] = useState("profile");
   const [saving, setSaving] = useState(false);
@@ -1698,10 +1709,12 @@ export default function Settings() {
     activity: renderActivity,
     data: renderData,
     about: renderAbout,
+    forum: () => <ForumScheduleSettings />,
   }[activeTab]();
 
   const q = searchQuery.trim().toLowerCase();
-  const visibleTabs = TABS.filter(
+  const tabs = isAdminOrAbove(user) ? [...TABS, FORUM_TAB] : TABS;
+  const visibleTabs = tabs.filter(
     (t) => !q || t.label.toLowerCase().includes(q) || t.keywords.includes(q),
   );
 

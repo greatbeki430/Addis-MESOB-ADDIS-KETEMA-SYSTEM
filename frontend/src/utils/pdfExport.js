@@ -16,6 +16,7 @@ import { loadFonts, FONT_NAMES } from "./pdf/fontLoader";
 import { isAmharic } from "./pdf/language";
 import { drawMixedScriptText } from "./pdf/pdfHelpers";
 import { generateDailyReportPDF } from "./pdf/reports/dailyReport";
+import { STANDING_AGENDAS_AM } from "./standingAgendas";
 import { formatEthiopianDate } from "./ethiopianDate"; // ✅ Imported for E.C. date
 
 // ─── ETHIOPIAN CALENDAR HELPERS ─────────────────────────────
@@ -106,7 +107,6 @@ const clip = (s, max) =>
 
 // ─── MIXED-SCRIPT / HEADER-CELL INFRASTRUCTURE ──────────────
 
-
 function pickFontFor(doc, raw) {
   const text = String(
     raw && typeof raw === "object" ? (raw.content ?? "") : (raw ?? ""),
@@ -156,6 +156,8 @@ const AM_LABELS = {
   secAbsent: "ያልተገኙ አባላት",
   secPrevResults: "ቀዳሚ ውጤቶች",
   secTopics: "የእለቱ ርዕሶች",
+  secStanding: "የሳምንቱ ቋሚ አጀንዳ",
+  secAdditional: "ተጨማሪ አጀንዳዎች",
   secGaps: "የታዩ ክፍተቶች",
   secAgreements: "የተስማሙባቸው ነጥቦች",
   secSignatures: "ፊርማዎች",
@@ -208,6 +210,10 @@ function getForumLabels(lang, t) {
         "todayTopics",
         isOm ? "Mata-duree Marii" : "Discussion Topics",
       ),
+      secStanding: isOm
+        ? "Ajandaa Dhaabbataa Torbanii"
+        : "This Week's Standing Agenda",
+      secAdditional: isOm ? "Ajandaa Dabalataa" : "Additional Agendas",
       secGaps: tf("gaps", isOm ? "Hanqinaalee" : "Identified Gaps"),
       secAgreements: tf(
         "agreements",
@@ -640,10 +646,16 @@ function buildForumRows(L, formData, opts = {}) {
     L.secPrevResults,
     (formData?.prevResults || []).filter((r) => r && sanitizeText(r)),
   );
-  pushContentBlock(
-    L.secTopics,
-    (formData?.topics || []).filter((tp) => tp && sanitizeText(tp)),
+  // The assigned agenda is saved as the first topic: print it on its own row.
+  const topics = (formData?.topics || []).filter(
+    (tp) => tp && sanitizeText(tp),
   );
+  if (STANDING_AGENDAS_AM.includes(topics[0])) {
+    pushContentBlock(L.secStanding, [topics[0]]);
+    pushContentBlock(L.secAdditional, topics.slice(1));
+  } else {
+    pushContentBlock(L.secTopics, topics);
+  }
   pushContentBlock(
     L.secGaps,
     (formData?.gaps || []).filter((g) => g && sanitizeText(g)),

@@ -61,8 +61,13 @@ import { useTimerBeep } from "../hooks/useTimerBeep";
 import { useFormDraft } from "../hooks/useFormDraft";
 import TeamSplitPanel from "../components/teams/TeamSplitPanel";
 import ConfirmModal from "../components/common/ConfirmModal";
-import { withWeeklyAgenda, stripWeeklyAgenda } from "../utils/agendaRotation";
-import WeeklyAgendaPanel from "../components/forum-report/WeeklyAgendaPanel";
+import {
+  forumScheduleAPI,
+  agendaIndexFor,
+  forumDateFor,
+  WEEK_DAYS,
+} from "../utils/forumSchedule";
+import { STANDING_AGENDAS_AM } from "../utils/standingAgendas";
 
 // ─── Synced Roster + Auto-translate + Completeness helpers ──
 import {
@@ -624,15 +629,6 @@ const DynamicFieldGroup = ({
 };
 
 // ─── Standing Agendas Panel ──────────────────────────────────
-const STANDING_AGENDAS_AM = [
-  "በተቋሙ መልካም አስተዳደር ማስፈን በተመለከተ",
-  "በተቋሙ ብልሹ አሰራር ከመታገል አንጻር",
-  "መደበኛ አገልግሎት አሰጣጥን ከማሳለጥ አንጻር",
-  "QMS ስታንዳርድ በመስራት",
-  "ሳምንታዊ አብነታዊ ስራዎች",
-  "ያጋጠሙ ችግሮች",
-  "የተፈታበት አግባብ",
-];
 
 const StandingAgendasPanel = ({ t }) => {
   const safeT = useMemo(() => t || {}, [t]);
@@ -1741,6 +1737,31 @@ export default function ForumReport({
   const sessionRef = useRef(0); // changes on reset or team switch
   const autoSaveRef = useRef(null);
 
+  // ─── This week's standing agenda (assigned by the system) ───
+  const [schedule, setSchedule] = useState(null);
+  // Agenda stored in an opened report; null = use the week's agenda.
+  const [savedAgenda, setSavedAgenda] = useState(null);
+
+  useEffect(() => {
+    forumScheduleAPI
+      .get()
+      .then((res) => setSchedule(res.data))
+      .catch(() => showToast("Could not load this week's agenda", "warning"));
+    // Load once: showToast can change identity between renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const weekAgenda =
+    schedule && form.date
+      ? STANDING_AGENDAS_AM[agendaIndexFor(form.date, schedule.startDate)]
+      : "";
+  const standingAgenda = savedAgenda ?? weekAgenda;
+  // Saved topics = assigned agenda first, then the team's additional ones.
+  const allTopics = useMemo(
+    () => [standingAgenda, ...form.topics].filter((x) => x && x.trim()),
+    [standingAgenda, form.topics],
+  );
+
   // ─── Derived: attendance, signers, signatures, completeness ──
   // (declared early so the autosave / finalize callbacks below can use them)
   const attendance = useMemo(
@@ -1774,12 +1795,19 @@ export default function ForumReport({
     () =>
       getMissingFields({
         mode: attendanceMode,
-        form: { ...form, topics: withWeeklyAgenda(form.topics, form.date) },
+        form: { ...form, topics: allTopics },
         presentNames: attendance.presentNames,
         signers,
         aligned,
       }),
-    [attendanceMode, form, attendance.presentNames, signers, aligned],
+    [
+      attendanceMode,
+      form,
+      allTopics,
+      attendance.presentNames,
+      signers,
+      aligned,
+    ],
   );
 
   // The payload shared by autosave, timer-expiry finalize and the Save buttons.
@@ -1806,7 +1834,7 @@ export default function ForumReport({
       attendanceMode,
       attendance: attendance.attendance,
       prevResults: form.prevResults.filter((p) => p.trim() !== ""),
-      topics: withWeeklyAgenda(form.topics, form.date),
+      topics: hasReportContent(form) ? allTopics : [],
       explanation: form.explanation || "",
       gaps: form.gaps.filter((g) => g.trim() !== ""),
       agreements: form.agreements.filter((a) => a.trim() !== ""),
@@ -1818,6 +1846,7 @@ export default function ForumReport({
     };
   }, [
     form,
+    allTopics,
     attendance,
     aligned,
     attendanceMode,
@@ -1936,8 +1965,7 @@ export default function ForumReport({
   // the report id so repeated saves update ONE report instead of creating a
   // new draft every time, plus the structured attendance / signatures.
   const handleAutoSave = useCallback(() => {
-    if (isReportLocked || !hasReportContent(form))
-      return Promise.resolve(null);
+    if (isReportLocked) return Promise.resolve(null);
     const payload = buildReportPayload();
     const session = sessionRef.current;
     const run = saveQueueRef.current
@@ -1975,7 +2003,7 @@ export default function ForumReport({
       });
     saveQueueRef.current = run;
     return run;
-  }, [form, buildReportPayload, tf, showToast, isReportLocked]);
+  }, [buildReportPayload, tf, showToast, isReportLocked]);
 
   // ─── Finalize on timer expiry ────────────────────────────────
   // • Report COMPLETE   → saved as completed (as before).
@@ -2373,6 +2401,7 @@ export default function ForumReport({
       attendanceMode,
       aiGeneratedContent,
       loadedStatus,
+      savedAgenda,
       reportId: editingId || savedProgressId,
     }),
     [
@@ -2382,6 +2411,7 @@ export default function ForumReport({
       attendanceMode,
       aiGeneratedContent,
       loadedStatus,
+      savedAgenda,
       editingId,
       savedProgressId,
     ],
@@ -2408,6 +2438,7 @@ export default function ForumReport({
     setAttendanceMode(d?.attendanceMode || "sync");
     setAiGeneratedContent(d?.aiGeneratedContent || null);
     setLoadedStatus(d?.loadedStatus || null);
+    setSavedAgenda(d?.savedAgenda ?? null);
     setIsReportLocked(false);
     setExtensionRequested(false);
     setOriginals({});
@@ -2634,6 +2665,14 @@ export default function ForumReport({
     (report) => {
       if (!report || !report._id) return;
 
+      const first = report.topics?.[0];
+      const hasAgenda = STANDING_AGENDAS_AM.includes(first);
+      const extraTopics = (report.topics || []).slice(hasAgenda ? 1 : 0);
+      // Completed reports without an agenda (older ones) are left unchanged.
+      setSavedAgenda(
+        hasAgenda ? first : report.status === "completed" ? "" : null,
+      );
+
       setForm({
         date: report.date
           ? new Date(report.date).toISOString().split("T")[0]
@@ -2652,13 +2691,7 @@ export default function ForumReport({
           Array.isArray(report.prevResults) && report.prevResults.length > 0
             ? report.prevResults
             : [""],
-        topics: (() => {
-          const day = new Date(report.date || Date.now())
-            .toISOString()
-            .split("T")[0];
-          const extra = stripWeeklyAgenda(report.topics || [], day);
-          return extra.length > 0 ? extra : [""];
-        })(),
+        topics: extraTopics.length > 0 ? extraTopics : [""],
         explanation: report.explanation || "",
         gaps:
           Array.isArray(report.gaps) && report.gaps.length > 0
@@ -2802,6 +2835,7 @@ export default function ForumReport({
     setEditingId(null);
     setSavedProgressId(null);
     setLoadedStatus(null);
+    setSavedAgenda(null);
     savedProgressIdRef.current = null;
     setAiGeneratedContent(null);
     setShowAIBadge(true);
@@ -2854,7 +2888,7 @@ export default function ForumReport({
         title: `${tf("title", "Peer Forum Report")} - ${selectedTeam?.name || ""}`,
         date: form.date,
         attendees: attendance.presentNames,
-        topics: withWeeklyAgenda(form.topics, form.date),
+        topics: allTopics,
         explanation: form.explanation || "",
         gaps: form.gaps.filter((g) => g.trim()),
         agreements: form.agreements.filter((a) => a.trim()),
@@ -2902,7 +2936,7 @@ export default function ForumReport({
         title: `${tf("title", "Peer Forum Report")} - ${selectedTeam?.name || ""}`,
         date: form.date,
         attendees: attendance.presentNames,
-        topics: withWeeklyAgenda(form.topics, form.date),
+        topics: allTopics,
         explanation: form.explanation || "",
         gaps: form.gaps.filter((g) => g.trim()),
         agreements: form.agreements.filter((a) => a.trim()),
@@ -2967,7 +3001,7 @@ ${"=".repeat(50)}
       exportForumReportToPDF(
         {
           ...form,
-          topics: withWeeklyAgenda(form.topics, form.date),
+          topics: allTopics,
           present: attendance.presentNames,
           absent: attendance.absent,
           signatures:
@@ -3259,9 +3293,9 @@ ${"=".repeat(50)}
                   title: `${tf("title", "Peer Forum Report")} - ${selectedTeam?.name || ""}`,
                   date: form.date,
                   attendees: attendance.presentNames,
-                  agenda: withWeeklyAgenda(form.topics, form.date).join("; "),
+                  agenda: allTopics.join("; "),
                   notes: [
-                    `Topics: ${withWeeklyAgenda(form.topics, form.date).join("; ")}`,
+                    `Topics: ${allTopics.join("; ")}`,
                     `Explanation: ${form.explanation}`,
                     `Gaps: ${form.gaps.filter((x) => x.trim()).join("; ")}`,
                     `Agreements: ${form.agreements.filter((x) => x.trim()).join("; ")}`,
@@ -3610,12 +3644,36 @@ ${"=".repeat(50)}
         </span>
       </AIInsightBadge>
 
+      {standingAgenda && (
+        <div
+          style={{
+            padding: "14px 18px",
+            marginBottom: SPACING.md,
+            borderRadius: radius.lg,
+            border: `2px solid ${C.primary}`,
+            background: `${C.primary}0d`,
+          }}
+        >
+          <div style={{ fontSize: 12, color: C.muted, fontWeight: 700 }}>
+            {
+              {
+                am: "የዚህ ሳምንት ቋሚ አጀንዳ",
+                om: "Ajandaa dhaabbataa torban kanaa",
+                en: "This week's standing agenda",
+              }[currentLang]
+            }
+            {schedule &&
+              ` · ${WEEK_DAYS[schedule.meetingDay]} ${forumDateFor(form.date, schedule.meetingDay)}`}
+          </div>
+          <div
+            style={{ fontSize: FONT_SIZES.h3, fontWeight: 700, marginTop: 4 }}
+          >
+            {standingAgenda}
+          </div>
+        </div>
+      )}
+
       <StandingAgendasPanel t={forumDict} />
-      <WeeklyAgendaPanel
-        date={form.date}
-        lang={currentLang}
-        canChangeDay={isAdmin}
-      />
 
       {/* Tabs (form | history | feed) */}
       <div
@@ -4011,7 +4069,13 @@ ${"=".repeat(50)}
 
           {/* Topics */}
           <DynamicFieldGroup
-            title={tf("todayTopics", "Today's Discussion Topics")}
+            title={
+              {
+                am: "ተጨማሪ አጀንዳዎች (አማራጭ)",
+                om: "Ajandaa dabalataa (filannoo)",
+                en: "Additional agendas (optional)",
+              }[currentLang]
+            }
             icon={<FiMessageSquare size={18} />}
             values={form.topics}
             onAdd={() => addItem("topics", "")}

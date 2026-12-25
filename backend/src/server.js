@@ -192,6 +192,7 @@ app.use("/api/feed", feedRoutes);
 //NOTIFICATIONS
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/leaderboard", leaderboardRoutes);
+app.use("/api/forum-schedule", require("./routes/forumScheduleRoutes"));
 
 // =============================================
 // HEALTH CHECK
@@ -221,7 +222,6 @@ app.get("/", (req, res) => {
       "golden-monday": "/api/golden-monday",
       departments: "/api/departments",
       notifications: "/api/notifications",
-      leaderboard: "/api/leaderboard",
       "telegram-webhook": "/api/telegram/webhook",
     },
   });
