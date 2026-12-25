@@ -111,6 +111,8 @@ if (!GEMINI_KEY) {
   }
 }
 const GEMINI_MODEL = "gemini-2.0-flash";
+const GEMINI_FALLBACK_MODEL =
+  process.env.GEMINI_FALLBACK_MODEL || "gemini-3.6-flash";
 
 // ─── Groq ──────────────────────────────────────────────────────
 let groqClient = null;
@@ -132,6 +134,8 @@ if (!GROQ_KEY) {
 }
 const GROQ_MODEL = "openai/gpt-oss-120b";
 const GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct";
+const GROQ_VISION_FALLBACK_MODEL =
+  process.env.GROQ_VISION_FALLBACK_MODEL || "qwen/qwen3.8-27b";
 
 // ─── Cohere ────────────────────────────────────────────────────
 let cohereClient = null;
@@ -158,6 +162,8 @@ let deepseekInitialized = false;
 const DEEPSEEK_KEY = (process.env.DEEPSEEK_API_KEY || "").trim();
 const DEEPSEEK_BASE_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
+const DEEPSEEK_FALLBACK_MODEL =
+  process.env.DEEPSEEK_FALLBACK_MODEL || "deepseek-flash";
 
 if (!DEEPSEEK_KEY) {
   console.warn(
@@ -272,6 +278,7 @@ const callGemini = async (
   prompt,
   systemInstruction = SYSTEM_CONTEXT,
   history = [],
+  model = GEMINI_MODEL,
 ) => {
   if (!geminiInitialized || !geminiClient) {
     throw new Error("Gemini client not initialized");
@@ -284,7 +291,7 @@ const callGemini = async (
     }));
 
     const chat = geminiClient.chats.create({
-      model: GEMINI_MODEL,
+      model: model,
       config: { systemInstruction, maxOutputTokens: 4096 },
       history: geminiHistory,
     });
@@ -343,14 +350,14 @@ const callGroq = async (
 };
 
 // ─── Gemini Vision Caller ─────────────────────────────────────
-const callGeminiVision = async (base64Data, mimeType, prompt) => {
+const callGeminiVision = async (base64Data, mimeType, prompt, model = GEMINI_MODEL) => {
   if (!geminiInitialized || !geminiClient) {
     throw new Error("Gemini client not initialized");
   }
   try {
     const response = await withTimeout(
       geminiClient.models.generateContent({
-        model: GEMINI_MODEL,
+        model: model,
         contents: [
           {
             role: "user",
@@ -372,14 +379,14 @@ const callGeminiVision = async (base64Data, mimeType, prompt) => {
 };
 
 // ─── Groq Vision Caller ──────────────────────────────────────
-const callGroqVision = async (base64Data, mimeType, prompt) => {
+const callGroqVision = async (base64Data, mimeType, prompt, model = GROQ_VISION_MODEL) => {
   if (!groqInitialized || !groqClient) {
     throw new Error("Groq client not initialized");
   }
   try {
     const response = await withTimeout(
       groqClient.chat.completions.create({
-        model: GROQ_VISION_MODEL,
+        model: model,
         messages: [
           {
             role: "user",
@@ -393,13 +400,13 @@ const callGroqVision = async (base64Data, mimeType, prompt) => {
           },
         ],
         temperature: 0.2,
-        max_tokens: 1024,
+        max_tokens: model === GROQ_VISION_MODEL ? 1024 : 4096,
       }),
       VISION_TIMEOUT_MS,
       "Groq vision",
     );
     return {
-      text: response.choices[0]?.message?.content || "",
+      text: response.choices[0]?.message?.content ?.replace(/<think>[\s\S]*?<\/think>/g, "") || "",
       provider: PROVIDERS.GROQ,
     };
   } catch (err) {
@@ -449,6 +456,7 @@ const callDeepSeek = async (
   prompt,
   systemInstruction = SYSTEM_CONTEXT,
   history = [],
+  model = DEEPSEEK_MODEL,
 ) => {
   if (!deepseekInitialized) {
     throw new Error("DeepSeek client not initialized");
@@ -462,7 +470,7 @@ const callDeepSeek = async (
         Authorization: `Bearer ${DEEPSEEK_KEY}`,
       },
       body: JSON.stringify({
-        model: DEEPSEEK_MODEL,
+        model: model,
         messages: [
           { role: "system", content: systemInstruction },
           ...history.map((m) => ({
@@ -517,6 +525,11 @@ const generateText = async (
       fn: callGemini,
     },
     {
+      name: "gemini-fallback",
+      ready: geminiInitialized && geminiClient,
+      fn: (p, s, h) => callGemini(p, s, h, GEMINI_FALLBACK_MODEL),
+    },
+    {
       name: PROVIDERS.GROQ,
       ready: groqInitialized && groqClient,
       fn: callGroq,
@@ -530,6 +543,11 @@ const generateText = async (
       name: PROVIDERS.DEEPSEEK,
       ready: deepseekInitialized,
       fn: callDeepSeek,
+    },
+    {
+      name: "deepseek-fallback",
+      ready: deepseekInitialized,
+      fn: (p, s, h) => callDeepSeek(p, s, h, DEEPSEEK_FALLBACK_MODEL),
     },
   ];
 
@@ -1088,11 +1106,13 @@ If you genuinely don't know something from the live data, say so and guide the u
     }));
 
     // ── Gemini path with tool calling (only when Gemini is available) ──
-    if (geminiInitialized && geminiClient) {
+    for (const geminiModel of geminiInitialized && geminiClient
+      ? [GEMINI_MODEL, GEMINI_FALLBACK_MODEL]
+      : []) {
       try {
         const tools = [{ functionDeclarations: CHATBOT_TOOLS }];
         const chat = geminiClient.chats.create({
-          model: GEMINI_MODEL,
+          model: geminiModel,
           config: {
             systemInstruction: chatSystemPrompt,
             tools,
@@ -1110,7 +1130,7 @@ If you genuinely don't know something from the live data, say so and guide the u
         let guard = 0;
         while (fnCalls.length > 0 && guard < 3) {
           guard++;
-          const parts = [{ text: "Tool results:" }];
+          const parts = geminiModel === GEMINI_MODEL ? [{ text: "Tool results:" }] : [];
           for (const call of fnCalls) {
             const result = await runChatToolCall(call.name, call.args, {
               _id: userContext._id,
@@ -1120,6 +1140,7 @@ If you genuinely don't know something from the live data, say so and guide the u
             });
             parts.push({
               functionResponse: {
+                ...(call.id ? { id: call.id } : {}),
                 name: call.name,
                 response: { result: String(result).slice(0, 4000) },
               },
@@ -1273,9 +1294,19 @@ Return ONLY this JSON (no other text):
         fn: callGeminiVision,
       },
       {
+        name: "gemini-fallback",
+        ready: geminiInitialized && geminiClient,
+        fn: (d, t, p) => callGeminiVision(d, t, p, GEMINI_FALLBACK_MODEL),
+      },
+      {
         name: PROVIDERS.GROQ,
         ready: groqInitialized && groqClient,
         fn: callGroqVision,
+      },
+      {
+        name: "groq-fallback",
+        ready: groqInitialized && groqClient,
+        fn: (d, t, p) => callGroqVision(d, t, p, GROQ_VISION_FALLBACK_MODEL),
       },
     ];
 
